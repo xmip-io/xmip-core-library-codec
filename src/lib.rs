@@ -26,7 +26,9 @@
 //! text in the encoding form a setting declares, strictly both ways, and
 //! [`charset`] text in the WHATWG standard's encodings, whole or in pieces;
 //! [`utf16`] is text as the Windows protocols write it; [`wide`] is text
-//! as the Windows API takes it, ended by a NUL; [`crc`] is the one
+//! as the Windows API takes it, ended by a NUL; [`version`] is what a
+//! Windows executable says it is, and [`resource`] the resource file a
+//! linker takes that and its icon in; [`crc`] is the one
 //! parameterised CRC with each protocol's as a named constant; [`digest`]
 //! is SHA-256 and SHA-512, their HMAC and PBKDF2, the estate's one;
 //! [`sha1`] is the digest a few protocols still name; [`pem`] is RFC 7468's armor, read
@@ -62,11 +64,13 @@ pub mod pem;
 pub mod percent;
 pub mod place;
 pub mod random;
+pub mod resource;
 pub mod sha1;
 pub mod toml;
 pub mod unicode;
 pub mod utf16;
 pub mod varint;
+pub mod version;
 pub mod wide;
 pub mod writer;
 pub mod xml;
