@@ -1,8 +1,7 @@
 //! A Windows resource file, `.res`: what a linker takes beside an
-//! executable's objects, and the resources `UpdateResourceW` replaces in an
-//! image — written and read here ([`file`], [`resources`]), and an icon read
-//! from its `.ico` and filed as its images and the group that names them
-//! ([`Icon`]). Laid out as Microsoft documents a resource file's header, an
+//! executable's objects, written and read here ([`file`], [`resources`]),
+//! and an icon read from its `.ico` and filed as its images and the group
+//! that names them ([`Icon`]). Laid out as Microsoft documents a resource file's header, an
 //! icon file and `GRPICONDIR`, so no resource compiler runs.
 //!
 //! One writer: until 2026-12-06 `Write-XmipBrand` wrote the mark's icon as a
@@ -147,8 +146,7 @@ impl Icon {
 
     /// The icon filed as an executable holds it: each image an [`ICON`]
     /// numbered from 1, then the [`ICON_GROUP`] [`GROUP_NAME`] naming them
-    /// in order, every one language neutral. An image copied for an
-    /// instance is given its icon by replacing these.
+    /// in order, every one language neutral.
     ///
     /// # Errors
     /// More images than a group can number.
