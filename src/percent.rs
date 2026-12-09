@@ -71,8 +71,8 @@ fn encode_into(out: &mut String, text: &str, plain: impl Fn(u8) -> bool) {
             out.push(char::from(byte));
         } else {
             out.push('%');
-            for nibble in [byte >> 4, byte & 0x0f] {
-                out.push(char::from(crate::hex::UPPER[usize::from(nibble)]));
+            for nibble in [byte >> 4, byte] {
+                out.push(crate::hex::digit(crate::hex::UPPER, nibble));
             }
         }
     }
@@ -177,8 +177,9 @@ fn walk(text: &[u8], strict: bool, plus: Plus) -> Result<Vec<u8>, BrokenEscape> 
                 then
             }
             None if strict && byte == b'%' => {
+                // `rest` is what is left of `text`: the `%` is where it starts.
                 return Err(BrokenEscape {
-                    at: text.len() - rest.len(),
+                    at: text.len().abs_diff(rest.len()),
                 });
             }
             None if plus == Plus::Space && byte == b'+' => {
@@ -236,7 +237,10 @@ mod tests {
         );
         let written = encode_pairs(&[("Action", "Send Message"), ("to", "a&b=c")]);
         assert_eq!(written, "Action=Send%20Message&to=a%26b%3Dc");
-        assert_eq!(decode_pairs(&written)[1], ("to".into(), "a&b=c".into()));
+        assert_eq!(
+            decode_pairs(&written).get(1),
+            Some(&("to".to_string(), "a&b=c".to_string()))
+        );
         assert_eq!(decode_pairs(""), [] as [(String, String); 0]);
     }
 

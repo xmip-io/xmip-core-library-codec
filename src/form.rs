@@ -99,7 +99,9 @@ impl<T: Form> Form for Box<T> {
 /// its count's and each value's (2026-11-20).
 impl<T: Form> Form for Vec<T> {
     fn capacity(&self) -> usize {
-        4 + self.iter().map(Form::capacity).sum::<usize>()
+        // A room set aside, not a length read: it stops at its ceiling.
+        self.iter()
+            .fold(4, |room: usize, item| room.saturating_add(item.capacity()))
     }
 
     fn write(&self, out: &mut Vec<u8>) {
@@ -150,6 +152,10 @@ pub fn from_numbered<T: Form>(bytes: &[u8], number: u8, what: &str) -> Result<T>
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test cuts the bytes it wrote itself; a cut past them fails the test"
+)]
 mod tests {
     use super::*;
     use crate::field;

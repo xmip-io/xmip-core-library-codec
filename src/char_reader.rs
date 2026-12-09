@@ -105,12 +105,15 @@ impl<'a> CharReader<'a> {
     /// The next character, taken; `None` at the end, where the reader stays.
     pub fn bump(&mut self) -> Option<char> {
         let character = self.peek()?;
-        self.at += character.len_utf8();
+        // The character lies within the text, so its end is an offset in it.
+        self.at = self.at.checked_add(character.len_utf8())?;
+        // A line or a column is a count shown to a reader: it stops at its
+        // ceiling.
         if character == '\n' {
-            self.line += 1;
+            self.line = self.line.saturating_add(1);
             self.column = 1;
         } else {
-            self.column += 1;
+            self.column = self.column.saturating_add(1);
         }
         Some(character)
     }

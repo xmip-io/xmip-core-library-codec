@@ -15,9 +15,12 @@
 //! `xcore::Clock`, read where a moment is taken (ADR-0068, amendment
 //! 2026-11-14).
 
+mod read;
+
 use std::fmt::Write as _;
-use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use read::{TimeOfDay, read_date, read_duration, read_offset, read_rfc3339, read_time};
 
 /// Seconds in a civil day; a leap second is not one of them.
 pub const SECONDS_A_DAY: i64 = 86_400;
@@ -98,19 +101,28 @@ impl CivilTime {
         Self::from_unix(unix_seconds(at))
     }
 
-    /// Seconds since the epoch; a leap second is the second after it.
+    /// Seconds since the epoch; a leap second is the second after it. A
+    /// year past what an `i64` of seconds counts is its first or last one.
     #[must_use]
     pub fn unix(&self) -> i64 {
-        days_from_civil(self.year, self.month, self.day) * SECONDS_A_DAY
-            + i64::from(self.hour) * 3_600
-            + i64::from(self.minute) * 60
-            + i64::from(self.second)
+        self.seconds()
+            .unwrap_or(if self.year < 0 { i64::MIN } else { i64::MAX })
     }
 
-    /// The day of the week, 0 Monday to 6 Sunday, as ISO 8601 orders them.
+    /// Seconds since the epoch, `None` past what an `i64` counts.
+    fn seconds(&self) -> Option<i64> {
+        days_from_civil(self.year, self.month, self.day)?
+            .checked_mul(SECONDS_A_DAY)?
+            .checked_add(i64::from(self.hour).checked_mul(3_600)?)?
+            .checked_add(i64::from(self.minute).checked_mul(60)?)?
+            .checked_add(i64::from(self.second))
+    }
+
+    /// The day of the week, 0 Monday to 6 Sunday, as ISO 8601 orders them;
+    /// 0 for a year past what an `i64` of days counts.
     #[must_use]
     pub fn weekday(&self) -> u32 {
-        weekday(days_from_civil(self.year, self.month, self.day))
+        days_from_civil(self.year, self.month, self.day).map_or(0, weekday)
     }
 
     /// RFC 3339 in UTC to the whole second: `2026-09-10T12:00:00Z`.
@@ -144,189 +156,13 @@ pub fn rfc3339_nanos(unix_nanos: i128) -> String {
     let nanos = unix_nanos.rem_euclid(NANOS_A_SECOND);
     let mut text = CivilTime::from_unix_nanos(unix_nanos).rfc3339();
     // The fraction is written over the `Z`, into the same text.
-    text.truncate(text.len() - 1);
+    text.pop();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "writing to a String cannot fail"
     )]
     let _ = write!(text, ".{nanos:09}Z");
     text
-}
-
-/// A time of day to the nanosecond, as RFC 3339's `partial-time` writes it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimeOfDay {
-    /// 0 to 23.
-    pub hour: u32,
-    /// 0 to 59.
-    pub minute: u32,
-    /// 0 to 59, or 60 for a leap second.
-    pub second: u32,
-    /// 0 to 999 999 999; a fraction finer than a nanosecond is cut.
-    pub nanos: u32,
-}
-
-/// The number `text` spells in ASCII digits and nothing else: no sign, no
-/// space, where `parse` would take a `+`.
-fn digits<T: FromStr>(text: &str) -> Option<T> {
-    (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())?
-}
-
-/// An RFC 3339 `full-date`, `2026-09-27`: year, month and day, each field
-/// in its range, so the thirty-first of February is none.
-#[must_use]
-pub fn read_date(text: &str) -> Option<(i64, u32, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let (year, month, day) = (
-        digits::<i64>(&text[..4])?,
-        digits::<u32>(&text[5..7])?,
-        digits::<u32>(&text[8..])?,
-    );
-    let valid = (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month);
-    valid.then_some((year, month, day))
-}
-
-/// An RFC 3339 `partial-time` at the start of `text`, `13:45:00.25`, and
-/// what follows it: the offset, or nothing.
-#[must_use]
-pub fn read_time(text: &str) -> Option<(TimeOfDay, &str)> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 8 || bytes[2] != b':' || bytes[5] != b':' {
-        return None;
-    }
-    let (hour, minute, second) = (
-        digits::<u32>(text.get(..2)?)?,
-        digits::<u32>(text.get(3..5)?)?,
-        digits::<u32>(text.get(6..8)?)?,
-    );
-    if hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    let mut at = 8;
-    let mut nanos = 0;
-    if bytes.get(at) == Some(&b'.') {
-        let start = at + 1;
-        at = start;
-        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
-            at += 1;
-        }
-        let fraction = &text[start..at];
-        if fraction.is_empty() {
-            return None;
-        }
-        let kept = &fraction[..fraction.len().min(9)];
-        nanos = digits::<u32>(kept)? * 10_u32.pow(9 - u32::try_from(kept.len()).ok()?);
-    }
-    let time = TimeOfDay {
-        hour,
-        minute,
-        second,
-        nanos,
-    };
-    Some((time, &text[at..]))
-}
-
-/// An RFC 3339 `time-offset`, `Z` or `+02:00`, as seconds east of UTC.
-#[must_use]
-pub fn read_offset(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    match bytes {
-        [b'Z' | b'z'] => Some(0),
-        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
-            let hours = digits::<u32>(&text[1..3])?;
-            let minutes = digits::<u32>(&text[4..])?;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            let east = i64::from(hours) * 3_600 + i64::from(minutes) * 60;
-            Some(if *sign == b'-' { -east } else { east })
-        }
-        _ => None,
-    }
-}
-
-/// An RFC 3339 `date-time` (section 5.6) as nanoseconds since the epoch:
-/// a fraction of any length to the nanosecond, `Z` or a numeric offset,
-/// `T` or `t` between. `None` for anything else, or a field out of range.
-#[must_use]
-pub fn read_rfc3339(text: &str) -> Option<i128> {
-    let (date, rest) = (text.get(..10)?, text.get(10..)?);
-    let rest = rest.strip_prefix(['T', 't'])?;
-    let (year, month, day) = read_date(date)?;
-    let (time, zone) = read_time(rest)?;
-    let offset = read_offset(zone)?;
-    let moment = CivilTime::new(year, month, day, time.hour, time.minute, time.second)?;
-    Some(i128::from(moment.unix() - offset) * NANOS_A_SECOND + i128::from(time.nanos))
-}
-
-/// An ISO 8601 duration, `P1DT2H30M` or `PT0.5S`, as nanoseconds: weeks,
-/// days, hours, minutes and seconds, a fraction on the seconds alone.
-/// `None` for anything else, and for years and months, whose length is
-/// the calendar's to say and never a fixed number of seconds.
-#[must_use]
-pub fn read_duration(text: &str) -> Option<u64> {
-    let rest = text.strip_prefix(['P', 'p'])?;
-    let (date, time) = match rest.split_once(['T', 't']) {
-        Some((date, time)) if !time.is_empty() => (date, Some(time)),
-        Some(_) => return None,
-        None => (rest, None),
-    };
-    if date.is_empty() && time.is_none() {
-        return None;
-    }
-    let mut nanos: u64 = 0;
-    for (amount, unit) in duration_parts(date)? {
-        let seconds = match unit {
-            'W' => 604_800,
-            'D' => 86_400,
-            _ => return None,
-        };
-        nanos = nanos.checked_add(digits::<u64>(amount)?.checked_mul(seconds * 1_000_000_000)?)?;
-    }
-    for (amount, unit) in duration_parts(time.unwrap_or(""))? {
-        let part = match (unit, amount.split_once('.')) {
-            ('S', Some((seconds, fraction))) => {
-                let kept = fraction.get(..fraction.len().min(9))?;
-                let scale = 10_u64.pow(9 - u32::try_from(kept.len()).ok()?);
-                let fraction = if kept.is_empty() {
-                    0
-                } else {
-                    digits::<u64>(kept)? * scale
-                };
-                digits::<u64>(seconds)?
-                    .checked_mul(1_000_000_000)?
-                    .checked_add(fraction)?
-            }
-            ('H', None) => digits::<u64>(amount)?.checked_mul(3_600_000_000_000)?,
-            ('M', None) => digits::<u64>(amount)?.checked_mul(60_000_000_000)?,
-            ('S', None) => digits::<u64>(amount)?.checked_mul(1_000_000_000)?,
-            _ => return None,
-        };
-        nanos = nanos.checked_add(part)?;
-    }
-    Some(nanos)
-}
-
-/// A duration's parts, each its amount and its unit, in order.
-fn duration_parts(text: &str) -> Option<Vec<(&str, char)>> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for (at, c) in text.char_indices() {
-        if c.is_ascii_digit() || c == '.' {
-            continue;
-        }
-        let amount = &text[start..at];
-        if amount.is_empty() {
-            return None;
-        }
-        parts.push((amount, c.to_ascii_uppercase()));
-        start = at + c.len_utf8();
-    }
-    (start == text.len()).then_some(parts)
 }
 
 /// Whole seconds from the epoch to `at`, zero for a moment before it.
@@ -339,20 +175,38 @@ pub fn unix_seconds(at: SystemTime) -> i64 {
 }
 
 /// Days from 1970-01-01 to the civil date `year`-`month`-`day`, negative
-/// before it. The date is taken as given; [`CivilTime::new`] checks one.
-#[must_use]
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+/// before it; `None` past what an `i64` counts. The date is taken as
+/// given; [`CivilTime::new`] checks one.
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let (month, day) = (i64::from(month), i64::from(day));
-    let year = if month <= 2 { year - 1 } else { year };
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    let march_based = month.checked_add(9)? % 12;
+    let day_of_year = (march_based.checked_mul(153)?.checked_add(2)? / 5)
+        .checked_add(day)?
+        .checked_sub(1)?;
+    let day_of_era = year_of_era
+        .checked_mul(365)?
+        .checked_add(year_of_era / 4)?
+        .checked_sub(year_of_era / 100)?
+        .checked_add(day_of_year)?;
+    era.checked_mul(146_097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719_468)
 }
 
 /// The civil date `days` after 1970-01-01: year, month 1 to 12, day 1 to 31.
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`days` is an i64 of seconds in whole days, under 1.1e14 either way, and \
+              no step from it comes near i64's range"
+)]
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -376,7 +230,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// Sunday.
 #[must_use]
 pub fn weekday(days: i64) -> u32 {
-    u32::try_from((days + 3).rem_euclid(7)).unwrap_or(0)
+    let from_thursday = days.rem_euclid(7).checked_add(3).map_or(0, |day| day % 7);
+    u32::try_from(from_thursday).unwrap_or(0)
 }
 
 /// Days in `month` of `year`.
@@ -427,12 +282,13 @@ mod tests {
 
     #[test]
     fn every_day_for_eight_centuries_reads_back_as_itself() {
-        let first = days_from_civil(1600, 1, 1);
-        let last = days_from_civil(2400, 12, 31);
+        let count = "a date of these centuries should count";
+        let first = days_from_civil(1600, 1, 1).expect(count);
+        let last = days_from_civil(2400, 12, 31).expect(count);
         let mut previous = civil_from_days(first - 1);
         for days in first..=last {
             let (year, month, day) = civil_from_days(days);
-            assert_eq!(days_from_civil(year, month, day), days);
+            assert_eq!(days_from_civil(year, month, day), Some(days));
             assert!(day <= days_in_month(year, month));
             assert!((year, month, day) > previous);
             previous = (year, month, day);

@@ -104,6 +104,10 @@ impl HmacSha256 {
     ///
     /// Never: HMAC takes a key of any length (RFC 2104 section 3).
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "HMAC takes a key of any length (RFC 2104 section 3)"
+    )]
     pub fn new(key: &[u8]) -> Self {
         Self(Hmac::new_from_slice(key).expect("HMAC should take a key of any length"))
     }
@@ -148,17 +152,24 @@ pub fn hmac_by<const N: usize>(
     key: &[u8],
     message: &[u8],
 ) -> [u8; N] {
-    let mut padded = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        padded[..N].copy_from_slice(&hash(key));
+    // A key longer than the block is its digest; either is zero-padded.
+    let hashed;
+    let key = if key.len() > BLOCK {
+        hashed = hash(key);
+        hashed.as_slice()
     } else {
-        padded[..key.len()].copy_from_slice(key);
+        key
+    };
+    let mut padded = [0u8; BLOCK];
+    for (pad, byte) in padded.iter_mut().zip(key) {
+        *pad = *byte;
     }
     let keyed = |pad: u8, then: &[u8]| {
-        let mut input = Vec::with_capacity(BLOCK + then.len());
-        input.extend(padded.iter().map(|byte| byte ^ pad));
-        input.extend_from_slice(then);
-        hash(&input)
+        let mut block = padded;
+        for byte in &mut block {
+            *byte ^= pad;
+        }
+        hash(&[block.as_slice(), then].concat())
     };
     keyed(0x5c, &keyed(0x36, message))
 }
@@ -225,6 +236,14 @@ pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, out: &m
 }
 
 /// An HMAC-SHA512 keyed by `key`, over nothing yet.
+///
+/// # Panics
+///
+/// Never: HMAC takes a key of any length (RFC 2104 section 3).
+#[expect(
+    clippy::expect_used,
+    reason = "HMAC takes a key of any length (RFC 2104 section 3)"
+)]
 fn keyed_sha512(key: &[u8]) -> Hmac<sha2::Sha512> {
     Hmac::new_from_slice(key).expect("HMAC should take a key of any length")
 }
@@ -314,11 +333,12 @@ fn pbkdf2<const N: usize>(
     iterations: u32,
     out: &mut [u8],
 ) {
-    let mut salted = Vec::with_capacity(salt.len() + 4);
+    // The salt and four bytes the block's index is written over each time.
+    let mut salted = [salt, &[0; 4]].concat();
     for (index, chunk) in (1u32..).zip(out.chunks_mut(N)) {
-        salted.clear();
-        salted.extend_from_slice(salt);
-        salted.extend_from_slice(&index.to_be_bytes());
+        if let Some((_, counted)) = salted.split_last_chunk_mut::<4>() {
+            *counted = index.to_be_bytes();
+        }
         let mut block = prf(&salted);
         let mut derived = block;
         for _ in 1..iterations.max(1) {
@@ -327,7 +347,9 @@ fn pbkdf2<const N: usize>(
                 *kept ^= next;
             }
         }
-        chunk.copy_from_slice(&derived[..chunk.len()]);
+        for (byte, kept) in chunk.iter_mut().zip(derived) {
+            *byte = kept;
+        }
     }
 }
 
@@ -348,11 +370,12 @@ mod tests {
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
         let mut parts = Sha256::new();
-        parts.update(&two[..20]);
-        parts.update(&two[20..]);
+        let (head, tail) = two.split_at(20);
+        parts.update(head);
+        parts.update(tail);
         assert_eq!(parts.finish(), sha256(two));
         let mut written = Sha256::new();
-        std::io::copy(&mut &two[..], &mut written).expect("a digest should take every write");
+        std::io::copy(&mut two.as_slice(), &mut written).expect("a digest should take every write");
         assert_eq!(
             written.finish(),
             sha256(two),
@@ -403,7 +426,7 @@ mod tests {
         let mut altered = whole;
         altered[31] ^= 1;
         assert!(!parts.clone().verify(&altered));
-        assert!(!parts.verify(&whole[..16]));
+        assert!(!parts.verify(whole.split_at(16).0));
     }
 
     /// RFC 6070's vectors for HMAC-SHA1 (one block, and two of 25 bytes),

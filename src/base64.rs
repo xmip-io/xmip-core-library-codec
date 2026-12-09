@@ -21,6 +21,12 @@ const NOT_A_DIGIT: u8 = 0xff;
 /// Each byte's value in `alphabet`, or [`NOT_A_DIGIT`]: a lookup per
 /// character, where a search of the alphabet was too slow for a payload at
 /// a transport's ceiling (google-pub-sub's brim timed out, 2026-09-24).
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "built at compile time from the two alphabets: an index past the table \
+              fails the build, and no Party's byte reaches it"
+)]
 const fn values(alphabet: &[u8; 64]) -> [u8; 256] {
     let mut table = [NOT_A_DIGIT; 256];
     let mut value: u8 = 0;
@@ -86,27 +92,50 @@ fn padded(mut out: String) -> String {
 /// last: a character pushed at a time was slow enough in a debug build that
 /// a near end encoding a payload at google-pub-sub's ceiling reached its far
 /// end after the far end had stopped waiting (2026-09-24).
+///
+/// # Panics
+///
+/// Never: every digit is from an ASCII alphabet, so the bytes are UTF-8.
+#[expect(
+    clippy::expect_used,
+    reason = "every digit is from an ASCII alphabet, so the bytes are UTF-8"
+)]
 fn encoding(bytes: &[u8], alphabet: &[u8; 64]) -> String {
-    let digit = |word: u32, shift: u32| alphabet[((word >> shift) & 0x3f) as usize];
+    let digit = |word: u32, shift: u32| {
+        // Six bits are under 64, so `get` always finds the digit.
+        alphabet
+            .get(((word >> shift) & 0x3f) as usize)
+            .copied()
+            .unwrap_or(b'=')
+    };
     let (whole, tail) = bytes.as_chunks::<3>();
-    let mut out = vec![0u8; whole.len() * 4];
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a slice holds at most isize::MAX bytes, so four digits for every three fit"
+    )]
+    let length = whole.len() * 4;
+    let mut out = vec![0u8; length];
     for (at, [first, second, third]) in out.as_chunks_mut::<4>().0.iter_mut().zip(whole) {
         let word = u32::from(*first) << 16 | u32::from(*second) << 8 | u32::from(*third);
         *at = [
-            alphabet[(word >> 18) as usize & 0x3f],
-            alphabet[(word >> 12) as usize & 0x3f],
-            alphabet[(word >> 6) as usize & 0x3f],
-            alphabet[word as usize & 0x3f],
+            digit(word, 18),
+            digit(word, 12),
+            digit(word, 6),
+            digit(word, 0),
         ];
     }
-    if !tail.is_empty() {
-        let word = tail.iter().enumerate().fold(0u32, |word, (index, byte)| {
-            word | u32::from(*byte) << (16 - 8 * index)
-        });
-        for shift in [18, 12, 6, 0].into_iter().take(tail.len() + 1) {
-            out.push(digit(word, shift));
-        }
-    }
+    // One byte left is two digits, two bytes three.
+    let (word, digits) = match *tail {
+        [first] => (u32::from(first) << 16, 2),
+        [first, second] => (u32::from(first) << 16 | u32::from(second) << 8, 3),
+        _ => (0, 0),
+    };
+    out.extend(
+        [18, 12, 6]
+            .into_iter()
+            .take(digits)
+            .map(|shift| digit(word, shift)),
+    );
     String::from_utf8(out).expect("every digit should be from an ASCII alphabet")
 }
 
@@ -122,13 +151,20 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
         CodecError::new(format!("not {name} ({why}): {shown}"))
     };
     let digits = text.trim_end_matches('=');
-    let padding = text.len() - digits.len();
+    // The `=` trimmed away: `digits` is the text less them.
+    let padding = text.len().abs_diff(digits.len());
     if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
         return Err(refused("the padding does not fit the length"));
     }
     if digits.len() % 4 == 1 {
         return Err(refused("a length no encoding has"));
     }
+    let value = |digit: u8| {
+        values
+            .get(usize::from(digit))
+            .copied()
+            .unwrap_or(NOT_A_DIGIT)
+    };
     // Four digits to three bytes at a time, one check for all four: a value
     // is under 64 and NOT_A_DIGIT is not, so a digit outside the alphabet
     // sets a bit no digit has. Written into a buffer sized once; the short
@@ -136,14 +172,12 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
     // debug build that a far end decoding a payload at google-pub-sub's
     // ceiling answered after its near end stopped waiting (2026-09-24).
     let (whole, tail) = digits.as_bytes().as_chunks::<4>();
-    let mut out = vec![0u8; whole.len() * 3];
+    let Some(length) = whole.len().checked_mul(3) else {
+        return Err(refused("a length no encoding has"));
+    };
+    let mut out = vec![0u8; length];
     for (at, [a, b, c, d]) in out.as_chunks_mut::<3>().0.iter_mut().zip(whole) {
-        let (a, b, c, d) = (
-            values[*a as usize],
-            values[*b as usize],
-            values[*c as usize],
-            values[*d as usize],
-        );
+        let (a, b, c, d) = (value(*a), value(*b), value(*c), value(*d));
         if (a | b | c | d) & 0xc0 != 0 {
             return Err(refused("a character outside the alphabet"));
         }
@@ -153,19 +187,25 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
     }
     if !tail.is_empty() {
         let mut word = 0u32;
-        for (index, digit) in tail.iter().enumerate() {
-            let value = values[usize::from(*digit)];
-            if value == NOT_A_DIGIT {
+        for (digit, shift) in tail.iter().zip([18, 12, 6]) {
+            let read = value(*digit);
+            if read == NOT_A_DIGIT {
                 return Err(refused("a character outside the alphabet"));
             }
-            word |= u32::from(value) << (18 - 6 * index);
+            word |= u32::from(read) << shift;
         }
-        let whole = tail.len() - 1;
-        let bytes = word.to_be_bytes();
-        if bytes[1 + whole..].iter().any(|byte| *byte != 0) {
+        // Two digits carry one byte and three two; the bits past them are zero.
+        let [_, first, second, third] = word.to_be_bytes();
+        let past = if tail.len() == 2 {
+            out.push(first);
+            second | third
+        } else {
+            out.extend_from_slice(&[first, second]);
+            third
+        };
+        if past != 0 {
             return Err(refused("bits set past the last byte"));
         }
-        out.extend_from_slice(&bytes[1..=whole]);
     }
     Ok(out)
 }

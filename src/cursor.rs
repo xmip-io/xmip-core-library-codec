@@ -42,7 +42,7 @@ impl<'a> Cursor<'a> {
     /// What remains, not taken.
     #[must_use]
     pub fn remaining(&self) -> &'a [u8] {
-        &self.bytes[self.at.min(self.bytes.len())..]
+        self.bytes.get(self.at..).unwrap_or_default()
     }
 
     /// The next byte, not taken.
@@ -69,7 +69,7 @@ impl<'a> Cursor<'a> {
     /// whitespace JSON and XML both name.
     pub fn skip_whitespace(&mut self) {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            self.at += 1;
+            self.advance(1);
         }
     }
 
@@ -82,7 +82,7 @@ impl<'a> Cursor<'a> {
             .remaining()
             .split_at_checked(count)
             .ok_or_else(|| self.past_the_end(count))?;
-        self.at += count;
+        self.advance(count);
         Ok(taken)
     }
 
@@ -112,8 +112,10 @@ impl<'a> Cursor<'a> {
             .iter()
             .position(|byte| *byte == delimiter)
             .ok_or_else(|| CodecError::new(format!("a field that no {delimiter:#04x} ends")))?;
-        self.at += length + 1;
-        Ok(&rest[..length])
+        let field = rest.get(..length).unwrap_or_default();
+        // Past the field and the delimiter after it, which lies within the bytes.
+        self.advance(length.saturating_add(1));
+        Ok(field)
     }
 
     /// Past the next `count` bytes.
@@ -133,7 +135,7 @@ impl<'a> Cursor<'a> {
             .remaining()
             .split_first_chunk::<N>()
             .ok_or_else(|| self.past_the_end(N))?;
-        self.at += N;
+        self.advance(N);
         Ok(*array)
     }
 
@@ -160,7 +162,7 @@ impl<'a> Cursor<'a> {
     /// The bytes end inside the varint, or it runs past ten bytes.
     pub fn varint(&mut self) -> Result<u64> {
         let (value, length) = varint::decode(self.remaining())?;
-        self.at += length;
+        self.advance(length);
         Ok(value)
     }
 }

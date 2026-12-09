@@ -30,12 +30,20 @@ pub fn digest(message: &[u8]) -> [u8; DIGEST_LENGTH] {
     }
     // The last bytes, the one bit after them, and the length in the last
     // eight bytes: one block, or two where the length does not fit after.
+    // `rest` is under a block, so each piece below is within the tail.
     let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
+    if let Some((kept, after)) = tail.split_at_mut_checked(rest.len()) {
+        kept.copy_from_slice(rest);
+        if let Some(bit) = after.first_mut() {
+            *bit = 0x80;
+        }
+    }
     let end = if rest.len() < 56 { 64 } else { 128 };
-    tail[end - 8..end].copy_from_slice(&bits.to_be_bytes());
-    for block in tail[..end].as_chunks::<64>().0 {
+    let padded = tail.get_mut(..end).unwrap_or_default();
+    if let Some((_, length)) = padded.split_last_chunk_mut::<8>() {
+        *length = bits.to_be_bytes();
+    }
+    for block in padded.as_chunks::<64>().0 {
         compress(&mut state, block);
     }
 
@@ -58,8 +66,17 @@ fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
     }
-    for i in 16..80 {
-        w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+    // Each word past the sixteenth from `W[t-16]`, `W[t-14]`, `W[t-8]` and
+    // `W[t-3]`, read from the sixteen before it.
+    for t in 16..80 {
+        let Some((before, after)) = w.split_at_mut_checked(t) else {
+            break;
+        };
+        if let (Some(&[w16, _, w14, _, _, _, _, _, w8, _, _, _, _, w3, _, _]), Some(word)) =
+            (before.last_chunk::<16>(), after.first_mut())
+        {
+            *word = (w3 ^ w8 ^ w14 ^ w16).rotate_left(1);
+        }
     }
     let mut working = *state;
     rounds(&mut working, &w[..20], 0x5a82_7999, |b, c, d| {

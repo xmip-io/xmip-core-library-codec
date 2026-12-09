@@ -17,6 +17,10 @@ impl<'d> Attribute<'d> {
         Self { document, index }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "an attribute is made only for an index its element's run of attributes holds"
+    )]
     fn data(self) -> &'d super::AttributeData {
         &self.document.attributes[self.index]
     }
@@ -36,18 +40,17 @@ impl<'d> Attribute<'d> {
     /// Its name without its prefix.
     #[must_use]
     pub fn local(self) -> &'d str {
-        &self.name()[self.data().local..]
+        self.name().get(self.data().local..).unwrap_or_default()
     }
 
     /// Its prefix, empty where it has none.
     #[must_use]
     pub fn prefix(self) -> &'d str {
-        let local = self.data().local;
-        if local == 0 {
-            ""
-        } else {
-            &self.name()[..local - 1]
-        }
+        self.data()
+            .local
+            .checked_sub(1)
+            .and_then(|colon| self.name().get(..colon))
+            .unwrap_or_default()
     }
 
     /// The namespace it is in: none unless its name has a prefix.

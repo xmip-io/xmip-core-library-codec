@@ -230,6 +230,10 @@ impl<'a> Document<'a> {
     /// # Panics
     /// Never: a document is read only where it has one.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a document is read only where it has a root element"
+    )]
     pub fn root_element(&self) -> Node<'_> {
         self.root()
             .children()
@@ -256,14 +260,15 @@ impl<'a> Document<'a> {
         self.nodes.len() < 2
     }
 
+    /// The text at `span`, a span the document made of its own text.
     fn text(&self, span: Span) -> &str {
-        &self.source[span.range()]
+        self.source.get(span.range()).unwrap_or_default()
     }
 
     fn value(&self, value: Value) -> &str {
         match value {
             Value::Written(span) => self.text(span),
-            Value::Read(index) => &self.read[index],
+            Value::Read(index) => self.read.get(index).map_or("", String::as_str),
         }
     }
 
@@ -271,10 +276,17 @@ impl<'a> Document<'a> {
         match namespace {
             Namespace::None => None,
             Namespace::Xml => Some(XML_NAMESPACE),
-            Namespace::Declared(index) => Some(self.value(self.declarations[index].uri)),
+            Namespace::Declared(index) => self
+                .declarations
+                .get(index)
+                .map(|declaration| self.value(declaration.uri)),
         }
     }
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test reads back the nodes of its own document; a miss fails the test"
+)]
 mod tests;

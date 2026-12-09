@@ -30,7 +30,7 @@ pub fn encode_be(text: &str) -> Vec<u8> {
 /// `text`'s code units, each as `unit` writes it, in room for the most: a
 /// code unit for each byte of UTF-8, as ASCII is.
 fn written(text: &str, unit: fn(u16) -> [u8; 2]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(2 * text.len());
+    let mut out = Vec::with_capacity(text.len().saturating_mul(2));
     for code in text.encode_utf16() {
         out.extend(unit(code));
     }
@@ -56,6 +56,10 @@ pub fn decode_be(bytes: &[u8]) -> Result<String> {
 /// `bytes` read by the standard library's `read`; on a refusal, the
 /// surrogate without its pair found again by `unit`, since the standard
 /// library's error does not say which it was.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a FromUtf16Error does not say which surrogate; the refusal finds it again"
+)]
 fn strictly(
     bytes: &[u8],
     read: fn(&[u8]) -> core::result::Result<String, std::string::FromUtf16Error>,

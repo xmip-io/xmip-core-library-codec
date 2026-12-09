@@ -27,19 +27,21 @@ pub fn line_and_column(text: &str, at: usize) -> (usize, usize) {
 /// # Errors
 /// Reading the input failed.
 pub fn line_and_column_read(input: impl Read, at: usize) -> io::Result<(usize, usize)> {
-    let (mut line, mut column) = (1, 1);
+    let (mut line, mut column) = (1_usize, 1_usize);
     let read = BufReader::new(input).bytes().take(at.saturating_add(1));
     for (place, byte) in read.enumerate() {
         let byte = byte?;
         // A byte that continues a character: its first was counted.
         let continues = byte & 0xC0 == 0x80;
         if place == at {
-            return Ok((line, column - usize::from(continues && column > 1)));
+            return Ok((line, column.saturating_sub(usize::from(continues)).max(1)));
         }
+        // A line or a column is a count shown to a person: it stops at its
+        // ceiling.
         if byte == b'\n' {
-            (line, column) = (line + 1, 1);
+            (line, column) = (line.saturating_add(1), 1);
         } else if !continues {
-            column += 1;
+            column = column.saturating_add(1);
         }
     }
     Ok((line, column))

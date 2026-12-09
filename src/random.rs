@@ -16,6 +16,11 @@
 /// system Xmip runs on has one that does not fail once it is seeded — as the
 /// standard library's `HashMap` keys assume — so a failure is a machine
 /// that cannot be trusted with a secret, not a condition to carry on past.
+#[expect(
+    clippy::expect_used,
+    reason = "a system whose random source fails cannot be trusted with a secret: \
+              stopping is the one safe answer"
+)]
 pub fn fill(bytes: &mut [u8]) {
     getrandom::fill(bytes).expect("the operating system's random source should not fail");
 }

@@ -24,12 +24,23 @@ pub(crate) const UPPER: &[u8; 16] = b"0123456789ABCDEF";
 /// `bytes` as lower-case hex pairs, two digits a byte and nothing between.
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        out.push(digit(DIGITS, byte >> 4));
+        out.push(digit(DIGITS, *byte));
     }
     out
+}
+
+/// The digit of `table` for the low four bits of `nibble`.
+pub(crate) fn digit(table: &[u8; 16], nibble: u8) -> char {
+    // Four bits are under 16, so `get` always finds the digit.
+    char::from(
+        table
+            .get(usize::from(nibble & 0x0f))
+            .copied()
+            .unwrap_or(b'0'),
+    )
 }
 
 /// The bytes `digits` spell, in either case; nothing else is a digit — no
@@ -63,6 +74,10 @@ pub fn decode(digits: &str) -> Result<Vec<u8>> {
 /// # Errors
 /// No digits, a character that is not a hex digit, or a number wider than
 /// `T`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "T's conversion error says only that the number does not fit, which the refusal says"
+)]
 pub fn number<T: TryFrom<u64>>(digits: &str) -> Result<T> {
     let refused = || CodecError::new(format!("not a hex number: {digits:?}"));
     if digits.is_empty() {
@@ -91,12 +106,12 @@ pub fn prefixed_number<T: TryFrom<u64>>(text: &str) -> Result<T> {
         .and_then(number)
 }
 
-/// The value of one hex digit, in either case.
+/// The value of one hex digit, in either case: `a` and `A` are ten.
 pub(crate) const fn value(digit: u8) -> Option<u8> {
     match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        b'A'..=b'F' => Some(digit - b'A' + 10),
+        b'0'..=b'9' => digit.checked_sub(b'0'),
+        b'a'..=b'f' => digit.checked_sub(b'a' - 10),
+        b'A'..=b'F' => digit.checked_sub(b'A' - 10),
         _ => None,
     }
 }

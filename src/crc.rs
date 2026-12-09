@@ -98,6 +98,11 @@ checksum!(u8, u16, u32, u64);
 
 impl<R: Register> Crc<R> {
     /// The CRC of `bytes`, bit by bit as the catalogue defines it.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the register moves a bit at a time and a byte enters its top eight: \
+                  every shift is within its width, eight bits at least"
+    )]
     fn of(&self, bytes: &[u8]) -> R {
         let register = if self.reflect_in {
             let polynomial = self.polynomial.reflect();

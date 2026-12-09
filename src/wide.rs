@@ -66,11 +66,8 @@ pub fn terminated(units: impl IntoIterator<Item = u16>) -> Result<Wide> {
 /// there is none, each unpaired surrogate as U+FFFD.
 #[must_use]
 pub fn decode_lossy(units: &[u16]) -> String {
-    let end = units
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(units.len());
-    String::from_utf16_lossy(&units[..end])
+    let text = units.split(|&unit| unit == 0).next().unwrap_or_default();
+    String::from_utf16_lossy(text)
 }
 
 #[cfg(test)]

@@ -114,10 +114,8 @@ impl<'a> Iterator for Elements<'a, '_> {
             if local(start.name().0) != self.name {
                 continue;
             }
-            let written: &str = &start;
-            let from = event::offset(self.text, written);
             let tag = Tag::new(
-                &self.text[from..from + written.len()],
+                event::lent(self.text, &start),
                 start.name().0.len(),
                 empty,
                 at,
@@ -126,17 +124,21 @@ impl<'a> Iterator for Elements<'a, '_> {
                 return Some(Element { tag, content: "" });
             }
             let opened = event::index(self.cut.buffer_position());
+            // How many of the same name are open inside it: each a tag read,
+            // so the count never reaches its ceiling.
             let mut depth = 0usize;
             loop {
                 let before = event::index(self.cut.buffer_position());
                 match self.cut.read_event().ok()? {
-                    Cut::Start(nested) if local(nested.name().0) == self.name => depth += 1,
+                    Cut::Start(nested) if local(nested.name().0) == self.name => {
+                        depth = depth.saturating_add(1);
+                    }
                     Cut::End(closing) if local(closing.name().0) == self.name => {
-                        if depth == 0 {
-                            let content = &self.text[opened..before];
+                        let Some(open) = depth.checked_sub(1) else {
+                            let content = self.text.get(opened..before).unwrap_or_default();
                             return Some(Element { tag, content });
-                        }
-                        depth -= 1;
+                        };
+                        depth = open;
                     }
                     Cut::Eof => return None,
                     _ => {}
@@ -210,13 +212,11 @@ mod tests {
         let xml = "<D:response><D:href>/a</D:href><D:response>inner</D:response></D:response>\
                    <response><href>/b</href></response>";
         let found: Vec<&str> = elements(xml, "response").map(|e| e.content()).collect();
-        assert_eq!(found.len(), 2);
-        assert!(
-            found[0].ends_with("<D:response>inner</D:response>"),
-            "{}",
-            found[0]
-        );
-        assert_eq!(content(found[1], "href"), Some("/b"));
+        let [outer, other] = found.as_slice() else {
+            panic!("two responses should be found, not {found:?}");
+        };
+        assert!(outer.ends_with("<D:response>inner</D:response>"), "{outer}");
+        assert_eq!(content(other, "href"), Some("/b"));
     }
 
     #[test]

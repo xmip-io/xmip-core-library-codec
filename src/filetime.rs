@@ -27,17 +27,17 @@ mod tests {
 
     #[test]
     fn a_filetime_counts_hundred_nanoseconds_from_1601_both_ways() {
+        const THEN: i128 = 1_800_000_000 * NANOS_A_SECOND;
         // The Unix epoch's FILETIME as Microsoft documents it, and the
         // values SMB, NTLM and OPC UA each wrote with their own constant.
         assert_eq!(from_unix_nanos(0), 116_444_736_000_000_000);
-        let then = 1_800_000_000 * NANOS_A_SECOND;
-        assert_eq!(from_unix_nanos(then), 134_444_736_000_000_000);
+        assert_eq!(from_unix_nanos(THEN), 134_444_736_000_000_000);
         assert_eq!(
-            from_unix_nanos(then + 199),
+            from_unix_nanos(THEN + 199),
             134_444_736_000_000_001,
             "a part cut"
         );
-        assert_eq!(to_unix_nanos(134_444_736_000_000_001), then + 100);
+        assert_eq!(to_unix_nanos(134_444_736_000_000_001), THEN + 100);
         let first = to_unix_nanos(0).div_euclid(NANOS_A_SECOND);
         let first = i64::try_from(first).expect("1601 should be within i64 seconds");
         let moment = CivilTime::new(1601, 1, 1, 0, 0, 0).expect("1601-01-01 should be a moment");

@@ -35,11 +35,11 @@ pub fn decoded(bytes: &[u8]) -> Result<Cow<'_, str>, Malformed> {
         _ => (declared(bytes)?, 0),
     };
     if encoding == UTF_8 {
-        return std::str::from_utf8(bytes)
+        return str::from_utf8(bytes)
             .map(Cow::Borrowed)
             .map_err(|wrong| Malformed::new("not UTF-8", wrong.valid_up_to()));
     }
-    let body = &bytes[mark..];
+    let body = bytes.get(mark..).unwrap_or_default();
     encoding
         .decode(body)
         .ok_or_else(|| Malformed::new("bytes that are not the encoding the document says", mark))
@@ -51,15 +51,16 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
     if !bytes.starts_with(b"<?xml") {
         return Ok(UTF_8);
     }
-    let head = &bytes[..bytes.len().min(256)];
+    let head = bytes.get(..256).unwrap_or(bytes);
     let Some(close) = head.windows(2).position(|pair| pair == b"?>") else {
         return Ok(UTF_8);
     };
-    let declaration = &head[..close];
+    let declaration = head.get(..close).unwrap_or_default();
     let Some(at) = declaration.windows(8).position(|word| word == b"encoding") else {
         return Ok(UTF_8);
     };
-    let rest = declaration[at + 8..].trim_ascii_start();
+    let named = declaration.get(at..).unwrap_or_default();
+    let rest = named.trim_prefix(b"encoding").trim_ascii_start();
     let Some(rest) = rest.strip_prefix(b"=") else {
         return Ok(UTF_8);
     };
@@ -74,7 +75,7 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
         .split(|byte| *byte == quote)
         .next()
         .unwrap_or_default();
-    std::str::from_utf8(label)
+    str::from_utf8(label)
         .ok()
         .and_then(Charset::named)
         .ok_or_else(|| Malformed::new("an encoding this reader does not know", at))

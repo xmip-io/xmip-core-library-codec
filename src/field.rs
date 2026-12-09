@@ -21,6 +21,10 @@ pub fn counted(out: &mut Vec<u8>, bytes: &[u8]) {
 ///
 /// # Errors
 /// The length is cut short or runs past the end.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the length does not fit, which the refusal says"
+)]
 pub fn read_counted<'a>(cursor: &mut Cursor<'a>) -> Result<&'a [u8]> {
     let length = usize::try_from(cursor.varint()?)
         .map_err(|_| CodecError::new("a length past this machine's"))?;
@@ -36,6 +40,11 @@ pub fn text(out: &mut Vec<u8>, text: &str) {
 ///
 /// # Errors
 /// As [`read_counted`], or the bytes are not UTF-8.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a Utf8Error says where the text stops being UTF-8; a record's reader \
+              acts on its not being so, which the refusal says"
+)]
 pub fn read_text(cursor: &mut Cursor<'_>) -> Result<String> {
     core::str::from_utf8(read_counted(cursor)?)
         .map(str::to_owned)

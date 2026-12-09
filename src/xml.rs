@@ -45,21 +45,42 @@ pub use reader::Reader;
 pub use scan::{Element, Elements, attribute, content, elements, text, texts};
 pub use well_formed::well_formed;
 
-/// `text` as element content: `&`, `<` and `>` escaped, and `"` too, so
-/// the same text is safe inside a quoted attribute.
+/// Text as element content, written straight into whatever formats it:
+/// `&`, `<` and `>` escaped, and `"` too, so the same text is safe inside a
+/// quoted attribute. A writer says `write!(out, "<a>{}</a>", Escaped(text))`
+/// and no String is made for the field.
+#[derive(Clone, Copy, Debug)]
+pub struct Escaped<'a>(pub &'a str);
+
+impl core::fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        escaped(self.0).try_for_each(|piece| f.write_str(piece))
+    }
+}
+
+/// `text` as element content, as [`Escaped`] writes it, where a String is
+/// what the caller keeps.
 #[must_use]
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            other => out.push(other),
-        }
-    }
+    out.extend(escaped(text));
     out
+}
+
+/// The pieces escaped `text` is written in: each run of plain text, and the
+/// entity the character that ends it is written as.
+fn escaped(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(['&', '<', '>', '"']).flat_map(|run| {
+        let mut characters = run.chars();
+        let entity = match characters.next_back() {
+            Some('&') => "&amp;",
+            Some('<') => "&lt;",
+            Some('>') => "&gt;",
+            Some('"') => "&quot;",
+            _ => return [run, ""],
+        };
+        [characters.as_str(), entity]
+    })
 }
 
 /// Character data as text: the five predefined entities and every
@@ -176,7 +197,7 @@ pub fn attribute_value(written: &str) -> Result<Cow<'_, str>> {
         } else {
             // A tab or a line feed, one byte, read as a space.
             out.push(' ');
-            &special[1..]
+            special.get(1..).unwrap_or_default()
         };
     }
     out.push_str(rest);
@@ -190,9 +211,12 @@ mod tests {
     #[test]
     fn escaped_text_reads_back_whole() {
         let text = r#"in/<a> & "b" 'c'"#;
-        let escaped = escape(text);
-        assert_eq!(escaped, "in/&lt;a&gt; &amp; &quot;b&quot; 'c'");
-        assert_eq!(unescape(&escaped).expect(READ), text);
+        let escaped = format!("<a>{}</a>", Escaped(text));
+        assert_eq!(escaped, "<a>in/&lt;a&gt; &amp; &quot;b&quot; 'c'</a>");
+        assert_eq!(format!("<a>{}</a>", escape(text)), escaped);
+        assert_eq!(unescape(&escape(text)).expect(READ), text);
+        assert_eq!(escape("&"), "&amp;");
+        assert_eq!(Escaped("").to_string(), "");
     }
 
     const READ: &str = "predefined entities and references should read";

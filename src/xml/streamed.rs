@@ -73,8 +73,8 @@ impl<R: BufRead> Streamed<R> {
             if arrived.is_empty() {
                 break;
             }
-            let taken = arrived.len().min(3 - first.len());
-            first.extend_from_slice(&arrived[..taken]);
+            let taken = arrived.len().min(3usize.saturating_sub(first.len()));
+            first.extend_from_slice(arrived.get(..taken).unwrap_or_default());
             input.consume(taken);
         }
         let base = if first == b"\xef\xbb\xbf" {
@@ -111,7 +111,9 @@ impl<R: BufRead> Streamed<R> {
         if *done {
             return Ok(None);
         }
-        let at = *base + event::index(reader.buffer_position());
+        // Where a position of the backend lies in the whole input.
+        let placed = |position| base.saturating_add(event::index(position));
+        let at = placed(reader.buffer_position());
         buffer.clear();
         let cut = match reader.read_event_into(buffer) {
             Ok(cut) => cut,
@@ -121,13 +123,13 @@ impl<R: BufRead> Streamed<R> {
             }
             Err(error) => {
                 *done = true;
-                let where_ = *base + event::index(reader.error_position());
+                let where_ = placed(reader.error_position());
                 return Err(Unread::Malformed(
                     order.placed(malformed::refused(&error, where_)),
                 ));
             }
         };
-        let end = *base + event::index(reader.buffer_position());
+        let end = placed(reader.buffer_position());
         let Some(shape) = event::shape(&cut) else {
             *done = true;
             order.finish(end).map_err(Unread::Malformed)?;
@@ -145,6 +147,10 @@ impl<R: BufRead> Streamed<R> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test hands over and reads back its own text; a miss fails the test"
+)]
 mod tests {
     use super::super::event::Event;
     use super::*;

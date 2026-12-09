@@ -103,7 +103,7 @@ impl Form {
     /// U+10FFFF.
     pub fn decode(self, bytes: &[u8]) -> Result<String> {
         match self {
-            Self::Utf8 => std::str::from_utf8(bytes)
+            Self::Utf8 => str::from_utf8(bytes)
                 .map(str::to_owned)
                 .map_err(|error| CodecError::new(format!("not UTF-8: {error}"))),
             Self::Utf16Le => crate::utf16::decode(bytes),

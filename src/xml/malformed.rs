@@ -60,20 +60,16 @@ pub(crate) fn refused(error: &quick_xml::Error, at: usize) -> Malformed {
 }
 
 /// An attribute `quick-xml` could not read, in the estate's words, `at`
-/// being where the tag's content begins.
+/// being where the tag's content begins. A position a refusal names, it
+/// stops at its ceiling.
 pub(crate) fn attribute_refused(refused: &AttrError, at: usize) -> Malformed {
-    match *refused {
-        AttrError::ExpectedEq(offset) => {
-            Malformed::new("expected = after the attribute name", at + offset)
-        }
+    let (reason, offset) = match *refused {
+        AttrError::ExpectedEq(offset) => ("expected = after the attribute name", offset),
         AttrError::ExpectedValue(offset) | AttrError::UnquotedValue(offset) => {
-            Malformed::new("expected a quoted attribute value", at + offset)
+            ("expected a quoted attribute value", offset)
         }
-        AttrError::ExpectedQuote(offset, _) => {
-            Malformed::new("unterminated attribute value", at + offset)
-        }
-        AttrError::Duplicated(offset, _) => {
-            Malformed::new("an attribute is given twice", at + offset)
-        }
-    }
+        AttrError::ExpectedQuote(offset, _) => ("unterminated attribute value", offset),
+        AttrError::Duplicated(offset, _) => ("an attribute is given twice", offset),
+    };
+    Malformed::new(reason, at.saturating_add(offset))
 }

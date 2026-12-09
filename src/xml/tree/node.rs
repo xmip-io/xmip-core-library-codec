@@ -32,13 +32,17 @@ impl<'d> Node<'d> {
         self.document
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a node is made only for an index below the document's count of nodes"
+    )]
     fn data(self) -> &'d NodeData {
         &self.document.nodes[self.index]
     }
 
     fn element(self) -> Option<&'d super::ElementData> {
         match self.data().kind {
-            Kind::Element(index) => Some(&self.document.elements[index]),
+            Kind::Element(index) => self.document.elements.get(index),
             _ => None,
         }
     }
@@ -78,7 +82,11 @@ impl<'d> Node<'d> {
     #[must_use]
     pub fn name(self) -> &'d str {
         match self.data().kind {
-            Kind::Element(index) => self.document.text(self.document.elements[index].name),
+            Kind::Element(index) => self
+                .document
+                .elements
+                .get(index)
+                .map_or("", |element| self.document.text(element.name)),
             Kind::Instruction { target, .. } => self.document.text(target),
             _ => "",
         }
@@ -89,7 +97,7 @@ impl<'d> Node<'d> {
     #[must_use]
     pub fn local(self) -> &'d str {
         match self.element() {
-            Some(element) => &self.name()[element.local..],
+            Some(element) => self.name().get(element.local..).unwrap_or_default(),
             None => self.name(),
         }
     }
@@ -97,10 +105,10 @@ impl<'d> Node<'d> {
     /// An element's prefix, empty where it has none.
     #[must_use]
     pub fn prefix(self) -> &'d str {
-        match self.element() {
-            Some(element) if element.local > 0 => &self.name()[..element.local - 1],
-            _ => "",
-        }
+        self.element()
+            .and_then(|element| element.local.checked_sub(1))
+            .and_then(|colon| self.name().get(..colon))
+            .unwrap_or_default()
     }
 
     /// The namespace an element is in, `None` where it is in none.
@@ -156,7 +164,10 @@ impl<'d> Node<'d> {
             .element()
             .map_or((0, 0), |element| element.declarations);
         let document = self.document;
-        document.declarations[start..end]
+        document
+            .declarations
+            .get(start..end)
+            .unwrap_or_default()
             .iter()
             .map(move |declaration| {
                 (
@@ -175,7 +186,7 @@ impl<'d> Node<'d> {
     /// Its first child.
     #[must_use]
     pub fn first_child(self) -> Option<Self> {
-        let first = self.index + 1;
+        let first = self.index.saturating_add(1);
         (first < self.data().end).then(|| Self::new(self.document, first))
     }
 
@@ -203,7 +214,7 @@ impl<'d> Node<'d> {
     /// among them.
     pub fn descendants(self) -> impl Iterator<Item = Self> + use<'d> {
         let document = self.document;
-        (self.index + 1..self.data().end).map(move |index| Self::new(document, index))
+        (self.index.saturating_add(1)..self.data().end).map(move |index| Self::new(document, index))
     }
 
     /// A text's text, a comment's, a processing instruction's data; for an
@@ -265,7 +276,7 @@ impl<'d> Node<'d> {
     #[must_use]
     pub fn open_end(self) -> usize {
         self.element()
-            .map_or(self.data().span.end, |element| element.open_end)
+            .map_or_else(|| self.data().span.end, |element| element.open_end)
     }
 
     /// Where an element's end tag starts, its end where it closed itself;
@@ -273,7 +284,7 @@ impl<'d> Node<'d> {
     #[must_use]
     pub fn close_start(self) -> usize {
         self.element()
-            .map_or(self.data().span.end, |element| element.close_start)
+            .map_or_else(|| self.data().span.end, |element| element.close_start)
     }
 
     /// Whether an element closed itself, `<a/>`.

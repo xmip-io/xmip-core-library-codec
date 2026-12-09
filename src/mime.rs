@@ -55,7 +55,9 @@ pub fn parameter<'a>(value: &'a str, name: &str) -> Option<&'a str> {
 /// One part of a multipart body: its headers, in order, and its bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Part {
+    /// Each header's name and value, in the order they came.
     pub headers: Vec<(String, String)>,
+    /// The part's bytes, as they are.
     pub body: Vec<u8>,
 }
 
@@ -102,6 +104,7 @@ impl Part {
 /// Why a body is not the multipart its boundary says, and where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal {
+    /// What was wrong, in words.
     pub reason: &'static str,
     /// The byte the reason was found at.
     pub offset: usize,
@@ -127,11 +130,13 @@ pub fn boundary() -> String {
 #[must_use]
 pub fn write(boundary: &str, parts: &[Part]) -> Vec<u8> {
     let Some(last) = parts.last() else {
-        let mut out = Vec::with_capacity(boundary.len() + 6);
+        let mut out = Vec::with_capacity(boundary.len().saturating_add(6));
         delimit(&mut out, boundary, b"--\r\n");
         return out;
     };
-    let room = leading_length(boundary, parts) + last.body.len() + boundary.len() + 8;
+    let room = leading_length(boundary, parts)
+        .saturating_add(last.body.len())
+        .saturating_add(closing_length(boundary));
     let mut out = Vec::with_capacity(room);
     lead(&mut out, boundary, parts);
     out.extend_from_slice(&last.body);
@@ -171,19 +176,27 @@ fn lead(out: &mut Vec<u8>, boundary: &str, parts: &[Part]) {
 
 /// How many bytes [`leading`] writes of `parts`: each delimiter line,
 /// header and blank line, and every body but the last with its line break.
+/// A room set aside, not a length read: it stops at its ceiling.
 fn leading_length(boundary: &str, parts: &[Part]) -> usize {
-    let bodies: usize = parts
-        .iter()
-        .rev()
-        .skip(1)
-        .map(|part| part.body.len() + 2)
-        .sum();
-    let heads: usize = parts
-        .iter()
-        .flat_map(|part| &part.headers)
-        .map(|(name, value)| name.len() + value.len() + 4)
-        .sum();
-    bodies + heads + parts.len() * (boundary.len() + 6)
+    let bodies = parts.iter().rev().skip(1).fold(0, |room: usize, part| {
+        room.saturating_add(part.body.len()).saturating_add(2)
+    });
+    let heads =
+        parts
+            .iter()
+            .flat_map(|part| &part.headers)
+            .fold(0, |room: usize, (name, value)| {
+                room.saturating_add(name.len())
+                    .saturating_add(value.len())
+                    .saturating_add(4)
+            });
+    let lines = parts.len().saturating_mul(boundary.len().saturating_add(6));
+    bodies.saturating_add(heads).saturating_add(lines)
+}
+
+/// How many bytes [`closing`] writes, at its ceiling where it would not fit.
+fn closing_length(boundary: &str) -> usize {
+    boundary.len().saturating_add(8)
 }
 
 /// `--boundary` and `then`, after what `out` holds.
@@ -197,7 +210,7 @@ fn delimit(out: &mut Vec<u8>, boundary: &str, then: &[u8]) {
 /// delimiter owns, and the closing delimiter.
 #[must_use]
 pub fn closing(boundary: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(boundary.len() + 8);
+    let mut out = Vec::with_capacity(closing_length(boundary));
     close(&mut out, boundary);
     out
 }
@@ -214,10 +227,10 @@ fn close(out: &mut Vec<u8>, boundary: &str) {
 pub fn opening_boundary(bytes: &[u8]) -> Option<&str> {
     let rest = bytes.strip_prefix(b"--")?;
     let end = rest.iter().position(|b| *b == b'\r' || *b == b'\n')?;
-    let boundary = rest[..end].trim_ascii_end();
+    let boundary = rest.get(..end)?.trim_ascii_end();
     // A first line with a space in it is prose sooner than a boundary.
     (sound(boundary) && !boundary.contains(&b' '))
-        .then(|| std::str::from_utf8(boundary).ok())
+        .then(|| str::from_utf8(boundary).ok())
         .flatten()
 }
 
@@ -257,42 +270,44 @@ fn sound(boundary: &[u8]) -> bool {
 /// never end.
 pub fn read(bytes: &[u8], boundary: &str) -> Result<Vec<Part>, Refusal> {
     let delimiter = [b"--", boundary.as_bytes()].concat();
-    let mut at = delimiter_at(bytes, &delimiter, 0).ok_or(Refusal {
+    let (_, mut at) = delimiter_at(bytes, &delimiter, 0).ok_or(Refusal {
         reason: "no opening boundary",
         offset: 0,
     })?;
     let mut parts = Vec::new();
     loop {
-        at += delimiter.len();
-        if bytes[at..].starts_with(b"--") {
+        if bytes.get(at..).unwrap_or_default().starts_with(b"--") {
             return Ok(parts);
         }
         let start = past_line(bytes, at);
-        let Some(next) = delimiter_at(bytes, &delimiter, start) else {
+        let Some((next, end)) = delimiter_at(bytes, &delimiter, start) else {
             return Err(Refusal {
                 reason: "no closing boundary",
                 offset: bytes.len(),
             });
         };
-        parts.push(part(&bytes[start..next], start)?);
-        at = next;
+        parts.push(part(bytes.get(start..next).unwrap_or_default(), start)?);
+        at = end;
     }
 }
 
-/// The next `delimiter` at the start of a line, at or after `from`.
-fn delimiter_at(bytes: &[u8], delimiter: &[u8], from: usize) -> Option<usize> {
+/// The next `delimiter` at the start of a line, at or after `from`: where
+/// it starts and where it ends.
+fn delimiter_at(bytes: &[u8], delimiter: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut at = from;
     loop {
-        let found = at
-            + bytes
-                .get(at..)?
+        let ahead = bytes.get(at..)?;
+        let found = at.checked_add(
+            ahead
                 .windows(delimiter.len())
-                .position(|w| w == delimiter)?;
-        let on_a_line = found == 0 || bytes[found - 1] == b'\n';
-        if on_a_line && closes_the_line(&bytes[found + delimiter.len()..]) {
-            return Some(found);
+                .position(|w| w == delimiter)?,
+        )?;
+        let end = found.checked_add(delimiter.len())?;
+        let on_a_line = found == 0 || bytes.get(found.checked_sub(1)?) == Some(&b'\n');
+        if on_a_line && closes_the_line(bytes.get(end..)?) {
+            return Some((found, end));
         }
-        at = found + 1;
+        at = found.checked_add(1)?;
     }
 }
 
@@ -304,17 +319,19 @@ fn closes_the_line(after: &[u8]) -> bool {
         .take_while(|b| matches!(b, b' ' | b'\t'))
         .count();
     matches!(
-        &after[padding..],
+        after.get(padding..).unwrap_or_default(),
         [] | [b'\r' | b'\n', ..] | [b'-', b'-', ..]
     )
 }
 
-/// The byte after the line break that ends the line at `at`.
+/// The byte after the line break that ends the line at `at`; the end of
+/// the bytes where no line break follows.
 fn past_line(bytes: &[u8], at: usize) -> usize {
-    bytes[at..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |n| at + n + 1)
+    bytes
+        .get(at..)
+        .and_then(|rest| rest.iter().position(|b| *b == b'\n'))
+        .and_then(|n| at.checked_add(n)?.checked_add(1))
+        .unwrap_or(bytes.len())
 }
 
 /// One part from its headers and body, the body's trailing line break
@@ -335,13 +352,14 @@ fn part(section: &[u8], offset: usize) -> Result<Part, Refusal> {
 
 /// The headers and the body, cut at the first blank line.
 fn split_headers(section: &[u8]) -> Option<(&[u8], &[u8])> {
-    let mut at = 0;
+    let mut at: usize = 0;
     for line in section.split_inclusive(|&byte| byte == b'\n') {
         let ended = line.strip_suffix(b"\n")?;
         if ended.trim_suffix(b"\r").is_empty() {
-            return Some((&section[..at], &section[at + line.len()..]));
+            let (head, blank_and_body) = section.split_at_checked(at)?;
+            return Some((head, blank_and_body.get(line.len()..)?));
         }
-        at += line.len();
+        at = at.checked_add(line.len())?;
     }
     None
 }
@@ -364,6 +382,10 @@ fn headers(head: &str) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test reads the parts it wrote itself; a part missing fails the test"
+)]
 mod tests {
     use super::*;
 
@@ -447,7 +469,7 @@ mod tests {
     fn a_delimiter_counts_only_at_the_start_of_a_line() {
         // MSMQ took the boundary in the middle of a line until 2026-09-24.
         let bytes = b"x--b\r\n--b\r\n\r\npayload --b inside\r\n--bx\r\n--b--";
-        assert_eq!(delimiter_at(bytes, b"--b", 0), Some(6));
+        assert_eq!(delimiter_at(bytes, b"--b", 0), Some((6, 9)));
         let parts = read(bytes, "b").expect("a body with a closing boundary should be read");
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].body, b"payload --b inside\r\n--bx");

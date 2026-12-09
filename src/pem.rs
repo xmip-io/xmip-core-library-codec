@@ -23,7 +23,14 @@ pub fn encode(label: &str, der: &[u8]) -> String {
 pub fn encode_wrapped(label: &str, der: &[u8], width: usize) -> String {
     let text = base64::encode(der);
     let width = width.max(4);
-    let mut out = String::with_capacity(text.len() + text.len() / width + 2 * label.len() + 34);
+    // The room set aside: the text, a line break a line, and the two label
+    // lines; it stops at its ceiling.
+    let room = text
+        .len()
+        .saturating_add(text.len().div_ceil(width))
+        .saturating_add(label.len().saturating_mul(2))
+        .saturating_add(34);
+    let mut out = String::with_capacity(room);
     out.push_str("-----BEGIN ");
     out.push_str(label);
     out.push_str("-----\n");
@@ -99,26 +106,29 @@ impl<'a> Iterator for Blocks<'a> {
         const BEGIN: &str = "-----BEGIN ";
         const END: &str = "-----END ";
         const DASHES: &str = "-----";
-        let start = self.rest.find(BEGIN)?;
-        let after = &self.rest[start + BEGIN.len()..];
+        let (_, after) = self.rest.split_once(BEGIN)?;
         let Some((label, body)) = after.split_once(DASHES) else {
             self.rest = "";
             return Some(Err(CodecError::new("a PEM label that does not close")));
         };
-        // `-----END label-----`, found where it is without writing it out.
-        let ends = body.match_indices(END).map(|(at, _)| at).find(|&at| {
-            body[at + END.len()..]
-                .strip_prefix(label)
-                .is_some_and(|after| after.starts_with(DASHES))
+        // `-----END label-----`, found where it is without writing it out:
+        // the body before it, and the text after it.
+        let ends = body.match_indices(END).find_map(|(at, _)| {
+            let (inside, marker) = body.split_at_checked(at)?;
+            let after = marker
+                .strip_prefix(END)?
+                .strip_prefix(label)?
+                .strip_prefix(DASHES)?;
+            Some((inside, after))
         });
-        let Some(stop) = ends else {
+        let Some((inside, after)) = ends else {
             self.rest = "";
             return Some(Err(CodecError::new(format!(
                 "a {label} block that does not end"
             ))));
         };
-        self.rest = &body[stop + END.len() + label.len() + DASHES.len()..];
-        Some(Ok((label, &body[..stop])))
+        self.rest = after;
+        Some(Ok((label, inside)))
     }
 }
 
@@ -181,7 +191,10 @@ mod tests {
         let (label, der) = first_of(&labels, &text)
             .expect(reads)
             .expect("a key should be found");
-        assert_eq!((label, der.as_slice()), ("EC PRIVATE KEY", &b"sec1"[..]));
+        assert_eq!(
+            (label, der.as_slice()),
+            ("EC PRIVATE KEY", b"sec1".as_slice())
+        );
         assert!(first_of(&labels, "no key here").expect(reads).is_none());
     }
 

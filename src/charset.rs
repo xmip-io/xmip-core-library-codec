@@ -180,8 +180,8 @@ mod tests {
         let mut utf8 = [0u8; 16];
         let (step, read, written) = latin.decoder().decode(b"\x80", &mut utf8, true);
         assert_eq!(
-            (step, read, &utf8[..written]),
-            (Decoded::InputEmpty, 1, "€".as_bytes())
+            (step, read, utf8.get(..written)),
+            (Decoded::InputEmpty, 1, Some("€".as_bytes()))
         );
         let mut bytes = [0u8; 16];
         let (step, _, _) = latin.encoder().encode("日", &mut bytes, true);

@@ -28,7 +28,7 @@ pub trait ByteWriter {
     /// ([`varint::encoded`]).
     fn varint(&mut self, value: u64) -> &mut Self {
         let (bytes, length) = varint::encoded(value);
-        self.bytes(&bytes[..length])
+        self.bytes(bytes.get(..length).unwrap_or_default())
     }
 
     /// `value`, big-endian.
@@ -177,7 +177,7 @@ mod tests {
             .f64_le(-0.25)
             .varint(300)
             .bytes(b"end");
-        assert_eq!(&out[2..6], &[1, 2, 2, 1]);
+        assert_eq!(out.get(2..6), Some([1, 2, 2, 1].as_slice()));
         let back = "each field written should read back in order";
         let mut cursor = Cursor::new(&out);
         assert_eq!(cursor.byte().expect(back), 1);

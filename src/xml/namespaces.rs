@@ -24,8 +24,10 @@ pub(crate) fn declared(name: &str) -> Option<&str> {
 /// begins in it.
 #[must_use]
 pub(crate) fn prefixed(name: &str) -> (&str, usize) {
-    name.split_once(':')
-        .map_or(("", 0), |(prefix, _)| (prefix, prefix.len() + 1))
+    // The prefix and its colon lie within the name, so the sum fits.
+    name.split_once(':').map_or(("", 0), |(prefix, _)| {
+        (prefix, prefix.len().saturating_add(1))
+    })
 }
 
 /// What `prefix` names: `xml`, the XML namespace in every document, whatever
@@ -92,7 +94,7 @@ pub(crate) fn given_once<'a>(
     let twice = before.into_iter().any(|other| {
         other.name == this.name
             || (this.namespace.is_some()
-                && other.name[other.local..] == this.name[this.local..]
+                && other.name.get(other.local..) == this.name.get(this.local..)
                 && other.namespace == this.namespace)
     });
     if twice {
@@ -113,7 +115,10 @@ mod tests {
         let name = "xmlns:o";
         let prefix = declared(name).expect("xmlns:o should declare a prefix");
         assert_eq!(prefix, "o");
-        assert!(std::ptr::eq(prefix.as_ptr(), name[6..].as_ptr()));
+        assert!(
+            name.get(6..)
+                .is_some_and(|rest| std::ptr::eq(prefix.as_ptr(), rest.as_ptr()))
+        );
         assert_eq!(declared("xmlns"), Some(""));
         assert_eq!(declared("xmlnsy"), None);
         assert_eq!(declared("id"), None);
