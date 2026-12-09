@@ -94,7 +94,8 @@ pub fn encoded(mut value: u64) -> ([u8; MAX_LENGTH], usize) {
     let mut bytes = [0; MAX_LENGTH];
     let mut length = 0;
     loop {
-        let low = u8::try_from(value & 0x7f).unwrap_or(0);
+        let [lowest, ..] = value.to_le_bytes();
+        let low = lowest & 0x7f;
         value >>= 7;
         if value == 0 {
             bytes[length] = low;

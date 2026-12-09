@@ -37,7 +37,8 @@ pub fn text(out: &mut Vec<u8>, text: &str) {
 /// # Errors
 /// As [`read_counted`], or the bytes are not UTF-8.
 pub fn read_text(cursor: &mut Cursor<'_>) -> Result<String> {
-    String::from_utf8(read_counted(cursor)?.to_vec())
+    core::str::from_utf8(read_counted(cursor)?)
+        .map(str::to_owned)
         .map_err(|_| CodecError::new("text that is not UTF-8"))
 }
 
@@ -134,23 +135,18 @@ mod tests {
         });
         out.byte(place(&['a', 'b', 'c'], &'c'));
 
+        let back = "a field written should read back";
         let mut cursor = Cursor::new(&out);
-        assert_eq!(read_text(&mut cursor).expect("text"), "åäö");
-        assert_eq!(read_counted(&mut cursor).expect("bytes"), &[0, 255]);
+        assert_eq!(read_text(&mut cursor).expect(back), "åäö");
+        assert_eq!(read_counted(&mut cursor).expect(back), &[0, 255]);
         assert_eq!(
-            read_optional(&mut cursor, Cursor::byte).expect("some"),
+            read_optional(&mut cursor, Cursor::byte).expect(back),
             Some(7)
         );
-        assert_eq!(
-            read_optional(&mut cursor, Cursor::byte).expect("none"),
-            None
-        );
-        assert_eq!(
-            read_many(&mut cursor, Cursor::byte).expect("many"),
-            [1, 2, 3]
-        );
-        let at = cursor.byte().expect("a place");
-        assert_eq!(placed(&['a', 'b', 'c'], at, "letter").expect("placed"), 'c');
+        assert_eq!(read_optional(&mut cursor, Cursor::byte).expect(back), None);
+        assert_eq!(read_many(&mut cursor, Cursor::byte).expect(back), [1, 2, 3]);
+        let at = cursor.byte().expect(back);
+        assert_eq!(placed(&['a', 'b', 'c'], at, "letter").expect(back), 'c');
         assert!(cursor.is_empty());
     }
 
@@ -159,7 +155,8 @@ mod tests {
         assert!(read_optional(&mut Cursor::new(&[2]), Cursor::byte).is_err());
         assert!(read_counted(&mut Cursor::new(&[5, 1])).is_err());
         assert!(read_text(&mut Cursor::new(&[1, 0xff])).is_err());
-        let refused = placed(&['a'], 3, "letter").expect_err("nothing there");
+        let refused =
+            placed(&['a'], 3, "letter").expect_err("a place past the list should be refused");
         assert_eq!(refused.message, "no letter is numbered 3");
         assert_eq!(place(&['a'], &'z'), u8::MAX);
     }

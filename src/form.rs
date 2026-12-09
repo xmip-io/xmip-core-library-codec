@@ -187,17 +187,15 @@ mod tests {
 
     #[test]
     fn a_value_comes_back_from_its_bytes_as_it_was() {
+        let back = "a value's bytes should read back";
         let value = named(7);
-        assert_eq!(Named::from_bytes(&value.bytes()).expect("read"), value);
+        assert_eq!(Named::from_bytes(&value.bytes()).expect(back), value);
         let boxed = Box::new(named(8));
-        assert_eq!(
-            Box::<Named>::from_bytes(&boxed.bytes()).expect("boxed"),
-            boxed
-        );
+        assert_eq!(Box::<Named>::from_bytes(&boxed.bytes()).expect(back), boxed);
         let run = vec![named(1), named(2)];
         let bytes = run.bytes();
         assert_eq!(&bytes[..4], &[0, 0, 0, 2], "counted in four bytes");
-        assert_eq!(Vec::<Named>::from_bytes(&bytes).expect("run"), run);
+        assert_eq!(Vec::<Named>::from_bytes(&bytes).expect(back), run);
     }
 
     #[test]
@@ -237,13 +235,13 @@ mod tests {
         let bytes = named(7).bytes();
         assert!(Named::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         let longer = [bytes.as_slice(), &[0, 0]].concat();
-        let refused = Named::from_bytes(&longer).expect_err("left over");
+        let refused = Named::from_bytes(&longer).expect_err("bytes left over should be refused");
         assert_eq!(refused.message, "2 bytes left after the value");
         let zero = Named {
             number: 0,
             name: String::new(),
         };
-        let refused = Named::from_bytes(&zero.bytes()).expect_err("not one");
+        let refused = Named::from_bytes(&zero.bytes()).expect_err("value 0 should be refused");
         assert_eq!(refused.message, "no value is numbered 0");
         assert!(Vec::<Named>::from_bytes(&[0, 0, 0, 1]).is_err());
     }
@@ -256,13 +254,14 @@ mod tests {
         assert_eq!(record[0], 3);
         assert_eq!(&record[1..], value.bytes().as_slice());
         assert_eq!(from_numbered::<Named>(&record, 3, "a name"), Ok(value));
-        let refused = from_numbered::<Named>(&record, 4, "a name").expect_err("form 3");
+        let refused = from_numbered::<Named>(&record, 4, "a name")
+            .expect_err("form 3 should be refused where form 4 is read");
         assert_eq!(refused.message, "a name of form 3, and this reads form 4");
         assert!(from_numbered::<Named>(&[], 3, "a name").is_err());
         let longer = [record.as_slice(), &[0]].concat();
         assert!(from_numbered::<Named>(&longer, 3, "a name").is_err());
         let mut cursor = Cursor::new(&record);
-        opened(&mut cursor, 3, "a name").expect("form 3");
+        opened(&mut cursor, 3, "a name").expect("form 3 should open where form 3 is read");
         assert_eq!(Named::read(&mut cursor), Ok(named(7)));
     }
 }

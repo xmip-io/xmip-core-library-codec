@@ -1,12 +1,12 @@
 //! SHA-256 (FIPS 180-4), HMAC (RFC 2104) and PBKDF2 (RFC 8018): the
-//! estate's digest, a signed request's and a token's tag, a credential's
+//! estate's digest, a signed request's and a token's tag, a secret's
 //! verifier, an SSH packet's integrity, a certificate's fingerprint and
 //! key identifier.
 //!
 //! One implementation from one backend: SHA-256 from `sha2` and its HMAC
 //! from `hmac`, pure Rust, `sha2` on the processor's SHA extensions where
 //! it has them. Until 2026-11-13 twelve crates took `sha2` themselves,
-//! seven `hmac`, the credential store derived PBKDF2 by hand and
+//! seven `hmac`, the secret store derived PBKDF2 by hand and
 //! provisioning and the TLS library hashed through aws-lc-rs.
 //!
 //! SHA-1 is [`crate::sha1`], the estate's own; its HMAC and PBKDF2 are
@@ -18,7 +18,7 @@
 //! brokers offer beside SCRAM-SHA-256 (`xmip-core-authenticate-scram`),
 //! from the same backend (2026-12-03). [`Sha`] picks one of the three where
 //! a protocol names the hash at run time, as a SCRAM mechanism's name and a
-//! credential store's verifier do (2026-12-04).
+//! secret store's verifier do (2026-12-04).
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Digest;
@@ -105,7 +105,7 @@ impl HmacSha256 {
     /// Never: HMAC takes a key of any length (RFC 2104 section 3).
     #[must_use]
     pub fn new(key: &[u8]) -> Self {
-        Self(Hmac::new_from_slice(key).expect("HMAC takes a key of any length"))
+        Self(Hmac::new_from_slice(key).expect("HMAC should take a key of any length"))
     }
 
     /// `bytes` taken in after what came before.
@@ -129,7 +129,7 @@ impl HmacSha256 {
 
 impl core::fmt::Debug for HmacSha256 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("HmacSha256(key not shown)")
+        f.debug_struct("HmacSha256").finish_non_exhaustive()
     }
 }
 
@@ -155,7 +155,8 @@ pub fn hmac_by<const N: usize>(
         padded[..key.len()].copy_from_slice(key);
     }
     let keyed = |pad: u8, then: &[u8]| {
-        let mut input: Vec<u8> = padded.iter().map(|byte| byte ^ pad).collect();
+        let mut input = Vec::with_capacity(BLOCK + then.len());
+        input.extend(padded.iter().map(|byte| byte ^ pad));
         input.extend_from_slice(then);
         hash(&input)
     };
@@ -225,7 +226,7 @@ pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, out: &m
 
 /// An HMAC-SHA512 keyed by `key`, over nothing yet.
 fn keyed_sha512(key: &[u8]) -> Hmac<sha2::Sha512> {
-    Hmac::new_from_slice(key).expect("HMAC takes a key of any length")
+    Hmac::new_from_slice(key).expect("HMAC should take a key of any length")
 }
 
 /// One of the SHA family, picked where a protocol names the hash at run
@@ -351,7 +352,7 @@ mod tests {
         parts.update(&two[20..]);
         assert_eq!(parts.finish(), sha256(two));
         let mut written = Sha256::new();
-        std::io::copy(&mut &two[..], &mut written).expect("written");
+        std::io::copy(&mut &two[..], &mut written).expect("a digest should take every write");
         assert_eq!(
             written.finish(),
             sha256(two),

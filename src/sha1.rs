@@ -53,7 +53,6 @@ pub fn digest(message: &[u8]) -> [u8; DIGEST_LENGTH] {
 /// 33).
 ///
 /// The round index keeps the standard's single-letter name.
-#[allow(clippy::many_single_char_names)]
 fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 80];
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
@@ -78,7 +77,10 @@ fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
 
 /// One run of rounds over `words` into the working variables a to e, under
 /// the constant `k` and the round function `f` of b, c and d.
-#[allow(clippy::many_single_char_names)]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the working variables a to e, k and f keep FIPS 180-4's names"
+)]
 #[inline]
 fn rounds(working: &mut [u32; 5], words: &[u32], k: u32, f: impl Fn(u32, u32, u32) -> u32) {
     for word in words {

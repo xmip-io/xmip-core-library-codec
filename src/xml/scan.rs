@@ -90,6 +90,15 @@ pub struct Elements<'a, 'n> {
     name: &'n str,
 }
 
+/// The name looked for, not the text scanned.
+impl core::fmt::Debug for Elements<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Elements")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> Iterator for Elements<'a, '_> {
     type Item = Element<'a>;
 
@@ -182,14 +191,16 @@ pub fn attribute(xml: &str, name: &str, attribute: &str) -> Result<Option<String
 mod tests {
     use super::*;
 
+    const READ: &str = "predefined entities should read";
+
     #[test]
     fn an_element_is_found_by_local_name_whatever_its_prefix() {
         let xml = "<?xml version=\"1.0\"?><a:X>1</a:X><Y>2</Y><Xy>3</Xy><ns2:X>4&amp;</ns2:X>";
         assert_eq!(content(xml, "X"), Some("1"));
         assert_eq!(content(xml, "Y"), Some("2"));
         assert_eq!(content(xml, "Absent"), None);
-        assert_eq!(texts(xml, "X").expect("read"), ["1", "4&"]);
-        assert_eq!(text(xml, "Xy").expect("read").as_deref(), Some("3"));
+        assert_eq!(texts(xml, "X").expect(READ), ["1", "4&"]);
+        assert_eq!(text(xml, "Xy").expect(READ).as_deref(), Some("3"));
         assert_eq!(content("<X>never closed", "X"), None);
         assert!(texts("<Key>a&nbsp;b</Key>", "Key").is_err());
     }
@@ -211,12 +222,14 @@ mod tests {
     #[test]
     fn markup_inside_a_comment_or_cdata_is_not_read_as_an_element() {
         let xml = "<!-- <X>no</X> --><Y><![CDATA[<X>no</X>]]></Y><X>yes</X>";
-        assert_eq!(texts(xml, "X").expect("read"), ["yes"]);
+        assert_eq!(texts(xml, "X").expect(READ), ["yes"]);
     }
 
     #[test]
     fn an_element_that_closed_itself_is_found_with_no_content() {
-        let found = elements("<X/><X>late</X>", "X").next().expect("found");
+        let found = elements("<X/><X>late</X>", "X")
+            .next()
+            .expect("the first X should be found");
         assert!(found.closed_itself());
         assert_eq!(found.content(), "");
         assert_eq!(content("<D:collection/>", "collection"), Some(""));
@@ -227,15 +240,15 @@ mod tests {
         let xml =
             "<eb:PartInfo xhref=\"no\" href=\"cid:a&amp;b\"/><Service eb:type='t'>s</Service>";
         assert_eq!(
-            attribute(xml, "PartInfo", "href").expect("read").as_deref(),
+            attribute(xml, "PartInfo", "href").expect(READ).as_deref(),
             Some("cid:a&b")
         );
         assert_eq!(
-            attribute(xml, "Service", "type").expect("read").as_deref(),
+            attribute(xml, "Service", "type").expect(READ).as_deref(),
             Some("t")
         );
-        assert_eq!(attribute(xml, "PartInfo", "absent").expect("read"), None);
-        assert_eq!(attribute(xml, "Absent", "href").expect("read"), None);
+        assert_eq!(attribute(xml, "PartInfo", "absent").expect(READ), None);
+        assert_eq!(attribute(xml, "Absent", "href").expect(READ), None);
         assert!(attribute("<P a=\"&nbsp;\"/>", "P", "a").is_err());
     }
 }

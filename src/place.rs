@@ -58,11 +58,9 @@ mod tests {
         // Read a piece at a time, as over a Stream: the same places.
         let text = "<a>\n  <é/>\n<b/>";
         for at in 0..=text.len() + 1 {
-            let read = line_and_column_read(text.as_bytes(), at).expect("read");
-            let mut before = at.min(text.len());
-            while !text.is_char_boundary(before) {
-                before -= 1;
-            }
+            let read = line_and_column_read(text.as_bytes(), at)
+                .expect("reading bytes held should not fail");
+            let before = text.floor_char_boundary(at);
             let line = text[..before].matches('\n').count() + 1;
             let start = text[..before].rfind('\n').map_or(0, |newline| newline + 1);
             let column = text[start..before].chars().count() + 1;

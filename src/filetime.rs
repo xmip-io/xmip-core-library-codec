@@ -39,10 +39,8 @@ mod tests {
         );
         assert_eq!(to_unix_nanos(134_444_736_000_000_001), then + 100);
         let first = to_unix_nanos(0).div_euclid(NANOS_A_SECOND);
-        let first = CivilTime::from_unix(i64::try_from(first).expect("seconds"));
-        assert_eq!(
-            first,
-            CivilTime::new(1601, 1, 1, 0, 0, 0).expect("a moment")
-        );
+        let first = i64::try_from(first).expect("1601 should be within i64 seconds");
+        let moment = CivilTime::new(1601, 1, 1, 0, 0, 0).expect("1601-01-01 should be a moment");
+        assert_eq!(CivilTime::from_unix(first), moment);
     }
 }

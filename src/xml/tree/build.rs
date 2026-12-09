@@ -113,7 +113,9 @@ impl<'s> Builder<'s> {
             Event::Reference(name) => {
                 let character =
                     entity(name).map_err(|why| Refused::new(why.message, whole.start))?;
-                self.text(whole, Cow::Owned(character.to_string()), None);
+                let mut bytes = [0; 4];
+                let read = character.encode_utf8(&mut bytes);
+                self.text(whole, Cow::Borrowed(read), None);
             }
             Event::CData(_) if !self.options.cdata => {
                 return Err(Refused::new(
@@ -194,8 +196,7 @@ impl<'s> Builder<'s> {
                 Value::Written(Span::new(was.start, now.end))
             }
             (Value::Written(was), _, _) => {
-                let mut joined = self.source[was.range()].to_string();
-                joined.push_str(&read);
+                let joined = [&self.source[was.range()], &read].concat();
                 self.parts.read.push(joined);
                 Value::Read(self.parts.read.len() - 1)
             }

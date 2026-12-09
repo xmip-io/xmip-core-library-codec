@@ -1,5 +1,5 @@
 //! Text in the encodings the WHATWG Encoding Standard names — a legacy
-//! partner's `windows-1252`, `iso-8859-1`, `shift_jis`, and UTF-16 — read
+//! Party's `windows-1252`, `iso-8859-1`, `shift_jis`, and UTF-16 — read
 //! into UTF-8 and written from it, whole or a piece at a time.
 //!
 //! Strict both ways (ADR-0038, amendment 2026-09-26): bytes that are not the
@@ -101,6 +101,15 @@ pub enum Encoded {
 /// The standard's encoding read into UTF-8 a piece at a time.
 pub struct Decoder(encoding_rs::Decoder);
 
+/// The encoding it reads; `encoding_rs` gives its state no `Debug`.
+impl core::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Decoder")
+            .field(&self.0.encoding().name())
+            .finish()
+    }
+}
+
 impl Decoder {
     /// `bytes` read into `utf8`, `last` where no piece follows: what it came
     /// to, how many bytes it read and how many it wrote.
@@ -117,6 +126,15 @@ impl Decoder {
 
 /// UTF-8 written in the standard's encoding a piece at a time.
 pub struct Encoder(encoding_rs::Encoder);
+
+/// The encoding it writes; `encoding_rs` gives its state no `Debug`.
+impl core::fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Encoder")
+            .field(&self.0.encoding().name())
+            .finish()
+    }
+}
 
 impl Encoder {
     /// `text` written into `bytes`, `last` where no piece follows: what it
@@ -140,18 +158,20 @@ mod tests {
 
     #[test]
     fn a_label_names_an_encoding_and_the_replacement_encoding_is_named_by_none() {
-        let latin = Charset::named(" ISO-8859-1 ").expect("named");
+        let latin = Charset::named(" ISO-8859-1 ").expect("ISO-8859-1 should be a label");
         assert_eq!(latin.name(), "windows-1252");
         assert!(latin.is_single_byte() && latin.is_written());
-        assert!(!Charset::named("utf-16").expect("named").is_written());
+        let utf16 = Charset::named("utf-16").expect("utf-16 should be a label");
+        assert!(!utf16.is_written());
         assert_eq!(Charset::named("iso-2022-kr"), None);
         assert_eq!(Charset::named("klingon"), None);
     }
 
     #[test]
     fn text_is_read_and_written_strictly_whole_and_in_pieces() {
-        let latin = Charset::named("windows-1252").expect("named");
-        assert_eq!(latin.decode(b"caf\xE9").expect("read"), "café");
+        let latin = Charset::named("windows-1252").expect("windows-1252 should be a label");
+        let read = latin.decode(b"caf\xE9");
+        assert_eq!(read.expect("every byte should be windows-1252"), "café");
         assert!(Charset::UTF_8.decode(b"ok\xFF").is_none());
         assert!(matches!(
             Charset::UTF_8.decode(b"ok"),

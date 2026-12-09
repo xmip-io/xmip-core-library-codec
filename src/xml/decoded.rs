@@ -84,6 +84,8 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
 mod tests {
     use super::*;
 
+    const DECODED: &str = "bytes in their declared encoding should decode";
+
     fn utf16(text: &str, big: bool, mark: bool) -> Vec<u8> {
         let mut bytes = Vec::new();
         if mark {
@@ -104,12 +106,12 @@ mod tests {
     fn the_declared_encoding_or_the_mark_is_what_the_bytes_are_read_as() {
         let latin = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf\xe9</a>";
         assert_eq!(
-            decoded(latin).expect("decoded"),
+            decoded(latin).expect(DECODED),
             "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf\u{e9}</a>"
         );
         let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>\u{e9}</a>";
         for (big, mark) in [(false, true), (true, true), (false, false), (true, false)] {
-            assert_eq!(decoded(&utf16(text, big, mark)).expect("decoded"), text);
+            assert_eq!(decoded(&utf16(text, big, mark)).expect(DECODED), text);
         }
         let plain = "\u{feff}<a>\u{e9}</a>";
         assert!(matches!(decoded(plain.as_bytes()), Ok(Cow::Borrowed(read)) if read == plain));
@@ -118,7 +120,7 @@ mod tests {
     #[test]
     fn bytes_wrong_for_their_encoding_are_refused_never_replaced() {
         assert_eq!(
-            decoded(b"<a>\xff</a>").expect_err("refused"),
+            decoded(b"<a>\xff</a>").expect_err("a byte not UTF-8 should be refused"),
             Malformed::new("not UTF-8", 3)
         );
         let mut broken = utf16("<a>", false, true);
@@ -126,7 +128,9 @@ mod tests {
         assert!(decoded(&broken).is_err());
         let unknown = decoded(b"<?xml version=\"1.0\" encoding=\"x-klingon\"?><a/>");
         assert_eq!(
-            unknown.expect_err("refused").reason,
+            unknown
+                .expect_err("an unknown encoding should be refused")
+                .reason,
             "an encoding this reader does not know"
         );
     }

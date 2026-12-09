@@ -6,7 +6,7 @@
 //! handshake its accept key, and an SSH fingerprint its digest, unpadded.
 //! Until 2026-09-24 each of the three wrote its own encoder, and AS2 a
 //! decoder that took a `=` anywhere in the text; and the identity gates read
-//! every Basic credential, Kerberos and NTLM token, SAML assertion and JWT
+//! every Basic secret, Kerberos and NTLM token, SAML assertion and JWT
 //! through a crate of their own. The two alphabets differ in two characters
 //! and nothing else, so one encoder and one decoder serve both.
 
@@ -103,12 +103,11 @@ fn encoding(bytes: &[u8], alphabet: &[u8; 64]) -> String {
         let word = tail.iter().enumerate().fold(0u32, |word, (index, byte)| {
             word | u32::from(*byte) << (16 - 8 * index)
         });
-        for index in 0..=tail.len() {
-            out.push(digit(word, 18 - 6 * u32::try_from(index).unwrap_or(0)));
+        for shift in [18, 12, 6, 0].into_iter().take(tail.len() + 1) {
+            out.push(digit(word, shift));
         }
     }
-    // Every digit is from an ASCII alphabet.
-    String::from_utf8(out).unwrap_or_default()
+    String::from_utf8(out).expect("every digit should be from an ASCII alphabet")
 }
 
 fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
@@ -152,16 +151,16 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
         let [_, first, second, third] = word.to_be_bytes();
         *at = [first, second, third];
     }
-    if let Some(chunk) = Some(tail).filter(|tail| !tail.is_empty()) {
+    if !tail.is_empty() {
         let mut word = 0u32;
-        for (index, digit) in chunk.iter().enumerate() {
+        for (index, digit) in tail.iter().enumerate() {
             let value = values[usize::from(*digit)];
             if value == NOT_A_DIGIT {
                 return Err(refused("a character outside the alphabet"));
             }
             word |= u32::from(value) << (18 - 6 * index);
         }
-        let whole = chunk.len() - 1;
+        let whole = tail.len() - 1;
         let bytes = word.to_be_bytes();
         if bytes[1 + whole..].iter().any(|byte| *byte != 0) {
             return Err(refused("bits set past the last byte"));
@@ -192,11 +191,14 @@ mod tests {
             let bare = encoded.trim_end_matches('=');
             assert_eq!(encode(text.as_bytes()), encoded, "{text}");
             assert_eq!(encode_unpadded(text.as_bytes()), bare, "{text}");
-            assert_eq!(decode(encoded).expect("padded"), text.as_bytes(), "{text}");
-            assert_eq!(decode(bare).expect("unpadded"), text.as_bytes(), "{text}");
+            let padded = decode(encoded).expect("a padded vector should decode");
+            assert_eq!(padded, text.as_bytes(), "{text}");
+            let unpadded = decode(bare).expect("an unpadded vector should decode");
+            assert_eq!(unpadded, text.as_bytes(), "{text}");
             // The alphabets differ only past `9`, which none of these reach.
             assert_eq!(encode_url_unpadded(text.as_bytes()), bare, "{text}");
-            assert_eq!(decode_url(bare).expect("url"), text.as_bytes(), "{text}");
+            let url = decode_url(bare).expect("a vector should decode as base64url");
+            assert_eq!(url, text.as_bytes(), "{text}");
         }
     }
 
@@ -205,7 +207,10 @@ mod tests {
         // RFC 4648 section 5: 0xfb 0xff is `-_8` where section 4 has `+/8`.
         assert_eq!(encode(&[0xfb, 0xff]), "+/8=");
         assert_eq!(encode_url_unpadded(&[0xfb, 0xff]), "-_8");
-        assert_eq!(decode_url("-_8").expect("url"), [0xfb, 0xff]);
+        assert_eq!(
+            decode_url("-_8").expect("`-_8` should be base64url"),
+            [0xfb, 0xff]
+        );
         assert!(
             decode_url("+/8=").is_err(),
             "the standard alphabet is not url"
@@ -216,9 +221,10 @@ mod tests {
     #[test]
     fn every_byte_comes_back() {
         let every: Vec<u8> = (0..=255).collect();
-        assert_eq!(decode(&encode(&every)).expect("round"), every);
+        let round = "what was encoded should decode";
+        assert_eq!(decode(&encode(&every)).expect(round), every);
         assert_eq!(
-            decode_url(&encode_url_unpadded(&every)).expect("round"),
+            decode_url(&encode_url_unpadded(&every)).expect(round),
             every
         );
         assert!(encode(&every).contains('+') && encode(&every).contains('/'));
@@ -236,10 +242,12 @@ mod tests {
             ("Zh==", "bits"),
             ("Zm9=", "bits"),
         ] {
-            let error = decode(bad).expect_err(bad);
-            assert!(error.message.contains(why), "{bad}: {}", error.message);
-            let error = decode_url(bad).expect_err(bad);
-            assert!(error.message.contains(why), "{bad}: {}", error.message);
+            for decoded in [decode(bad), decode_url(bad)] {
+                let Err(error) = decoded else {
+                    panic!("{bad} should be refused");
+                };
+                assert!(error.message.contains(why), "{bad}: {}", error.message);
+            }
         }
     }
 }

@@ -7,7 +7,7 @@
 //! segments of a path. Read in two ways, over one walk: [`decode`] leaves a
 //! `%` that two hex digits do not follow as it is, as the WHATWG URL
 //! parser does, for a far end that takes what it is sent; [`decode_strict`]
-//! refuses it, for a credential or a form Xmip must not guess at. A `+` is
+//! refuses it, for a secret or a form Xmip must not guess at. A `+` is
 //! a `+` in a URI and a space in `application/x-www-form-urlencoded`
 //! (WHATWG URL, section 5.1): [`decode_pairs`] reads a URI's query,
 //! [`decode_form_pairs`] and [`decode_form_strict`] a form body, on the same
@@ -43,11 +43,14 @@ impl std::error::Error for BrokenEscape {}
 /// where it separates the segments of a path.
 #[must_use]
 pub fn encode(text: &str, keep_slash: bool) -> String {
-    encode_keeping(text, |byte| {
-        byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'~')
-            || (keep_slash && byte == b'/')
-    })
+    encode_keeping(text, |byte| unreserved(byte, keep_slash))
+}
+
+/// Whether `byte` is in RFC 3986's unreserved set, or a `/` kept.
+const fn unreserved(byte: u8, keep_slash: bool) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(byte, b'-' | b'_' | b'.' | b'~')
+        || (keep_slash && byte == b'/')
 }
 
 /// `text` with every byte `plain` does not keep as `%XX`: the one writer,
@@ -57,15 +60,22 @@ pub fn encode(text: &str, keep_slash: bool) -> String {
 #[must_use]
 pub fn encode_keeping(text: &str, plain: impl Fn(u8) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
+    encode_into(&mut out, text, plain);
+    out
+}
+
+/// `text` written after what `out` holds, as [`encode_keeping`] writes it.
+fn encode_into(out: &mut String, text: &str, plain: impl Fn(u8) -> bool) {
     for byte in text.bytes() {
         if plain(byte) {
             out.push(char::from(byte));
         } else {
             out.push('%');
-            out.push_str(&crate::hex::encode(&[byte]).to_ascii_uppercase());
+            for nibble in [byte >> 4, byte & 0x0f] {
+                out.push(char::from(crate::hex::UPPER[usize::from(nibble)]));
+            }
         }
     }
-    out
 }
 
 /// `%XX` back to bytes, lossily where they are not UTF-8; a `%` that two
@@ -141,9 +151,9 @@ pub fn encode_pairs<N: AsRef<str>, V: AsRef<str>>(pairs: &[(N, V)]) -> String {
         if !out.is_empty() {
             out.push('&');
         }
-        out.push_str(&encode(name.as_ref(), false));
+        encode_into(&mut out, name.as_ref(), |byte| unreserved(byte, false));
         out.push('=');
-        out.push_str(&encode(value.as_ref(), false));
+        encode_into(&mut out, value.as_ref(), |byte| unreserved(byte, false));
     }
     out
 }
@@ -153,28 +163,33 @@ pub fn encode_pairs<N: AsRef<str>, V: AsRef<str>>(pairs: &[(N, V)]) -> String {
 /// reads it.
 fn walk(text: &[u8], strict: bool, plus: Plus) -> Result<Vec<u8>, BrokenEscape> {
     let mut out = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        let escaped = (text[at] == b'%')
-            .then(|| text.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| crate::hex::decode(digits).ok());
-        match escaped {
-            Some(byte) => {
-                out.extend(byte);
-                at += 3;
+    let mut rest = text;
+    while let Some((&byte, after)) = rest.split_first() {
+        let escape = match after {
+            [high, low, then @ ..] if byte == b'%' => crate::hex::value(*high)
+                .zip(crate::hex::value(*low))
+                .map(|(high, low)| ((high << 4) | low, then)),
+            _ => None,
+        };
+        rest = match escape {
+            Some((decoded, then)) => {
+                out.push(decoded);
+                then
             }
-            None if strict && text[at] == b'%' => return Err(BrokenEscape { at }),
-            None if plus == Plus::Space && text[at] == b'+' => {
+            None if strict && byte == b'%' => {
+                return Err(BrokenEscape {
+                    at: text.len() - rest.len(),
+                });
+            }
+            None if plus == Plus::Space && byte == b'+' => {
                 out.push(b' ');
-                at += 1;
+                after
             }
             None => {
-                out.push(text[at]);
-                at += 1;
+                out.push(byte);
+                after
             }
-        }
+        };
     }
     Ok(out)
 }
@@ -235,13 +250,15 @@ mod tests {
             ],
             "lenient: a broken escape is kept as written"
         );
-        assert_eq!(decode_form_strict(b"a+b%2B").expect("read"), b"a b+");
+        let escaped = decode_form_strict(b"a+b%2B").expect("whole escapes should decode");
+        assert_eq!(escaped, b"a b+");
         assert_eq!(decode_form_strict(b"a+%2"), Err(BrokenEscape { at: 2 }));
     }
 
     #[test]
     fn strict_decoding_refuses_a_broken_escape_where_it_is() {
-        assert_eq!(decode_strict(b"k-1%2Bz").expect("read"), b"k-1+z");
+        let escaped = decode_strict(b"k-1%2Bz").expect("whole escapes should decode");
+        assert_eq!(escaped, b"k-1+z");
         assert_eq!(decode_strict(b"x%zz"), Err(BrokenEscape { at: 1 }));
         assert_eq!(decode_strict(b"ab%4"), Err(BrokenEscape { at: 2 }));
         assert_eq!(decode_strict(b"%+f"), Err(BrokenEscape { at: 0 }));

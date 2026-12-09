@@ -162,6 +162,17 @@ pub struct Reader<'a> {
     done: bool,
 }
 
+/// Where the reading is, not the text it reads.
+impl core::fmt::Debug for Reader<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Reader")
+            .field("base", &self.base)
+            .field("order", &self.order)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> Reader<'a> {
     /// `text` read as one document, a byte order mark before it set aside,
     /// held to a document's order.
@@ -275,6 +286,8 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
+    const READS: &str = "well-formed XML should read";
+
     fn walked(text: &str) -> Result<usize, Malformed> {
         let mut reader = Reader::document(text);
         let mut pieces = 0;
@@ -288,7 +301,7 @@ mod tests {
     }
 
     fn stop(text: &str) -> (&'static str, usize) {
-        let refused = walked(text).expect_err("refused");
+        let refused = walked(text).expect_err("text out of a document's order should be refused");
         (refused.reason, refused.at)
     }
 
@@ -307,7 +320,7 @@ t &amp; u<?pi x?></p:a>\n<!--z-->";
                     <?go now?></p:a >";
         let mut reader = Reader::document(text);
         let mut pieces = Vec::new();
-        while let Some(piece) = reader.read().expect("reads") {
+        while let Some(piece) = reader.read().expect(READS) {
             pieces.push(piece);
         }
         let whole = |index: usize| &text[pieces[index].span.range()];
@@ -326,7 +339,7 @@ t &amp; u<?pi x?></p:a>\n<!--z-->";
             .attributes()
             .map(|w| w.map(|w| (w.name, w.value)))
             .collect::<Result<_, _>>()
-            .expect("attributes");
+            .expect("quoted attributes should read");
         assert_eq!(written, [("k", "v"), ("b", "2")]);
         assert_eq!(pieces[2].event, Event::Text("t"));
         assert_eq!(pieces[3].event, Event::Reference("amp"));
@@ -369,7 +382,7 @@ t &amp; u<?pi x?></p:a>\n<!--z-->";
         let mut reader =
             Reader::document("<?xml version='1.0'?><a>t&amp;<b x='1'/><![CDATA[c]]></a>");
         let mut names = Vec::new();
-        while let Some(piece) = reader.read_tag().expect("reads") {
+        while let Some(piece) = reader.read_tag().expect(READS) {
             let Event::Start(tag) = piece.event else {
                 panic!("{piece:?}");
             };
@@ -399,12 +412,16 @@ t &amp; u<?pi x?></p:a>\n<!--z-->";
     fn a_fragment_is_read_in_whatever_order_it_comes() {
         let mut reader = Reader::fragment("x</a><b>y");
         let mut events = Vec::new();
-        while let Some(piece) = reader.read().expect("reads") {
+        while let Some(piece) = reader.read().expect(READS) {
             events.push(piece.event);
         }
         assert_eq!(events.len(), 4);
         assert_eq!(events[1], Event::End("a"));
         let mut crossed = Reader::fragment("<a><b></a></b>");
-        while crossed.read().expect("a fragment holds no order").is_some() {}
+        while crossed
+            .read()
+            .expect("a fragment should hold no order")
+            .is_some()
+        {}
     }
 }

@@ -327,7 +327,7 @@ pub(crate) fn kept<'b>(cut: Cut<'b>, held: &'b mut String) -> &'b str {
 /// Where `part`, a slice of `whole`, begins in it.
 #[inline]
 pub(crate) fn offset(whole: &str, part: &str) -> usize {
-    let at = (part.as_ptr() as usize).wrapping_sub(whole.as_ptr() as usize);
+    let at = part.as_ptr().addr().wrapping_sub(whole.as_ptr().addr());
     debug_assert!(at + part.len() <= whole.len(), "a part outside the whole");
     at
 }

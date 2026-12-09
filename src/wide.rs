@@ -12,9 +12,10 @@
 //! Until 2026-11-07 the named pipe wrote its paths through the
 //! `widestring` crate, and the Event Log writer, the private file, the
 //! runtime's directory watch and its tests each ended their text with a
-//! NUL by hand, none of them refusing a NUL inside it. A wide string Windows wrote at a pointer is
-//! still measured to its NUL by the caller's own unsafe code, since this
-//! crate writes none, and read here once measured.
+//! NUL by hand, none of them refusing a NUL inside it. A wide string
+//! Windows wrote at a pointer is still measured to its NUL by the caller's
+//! own unsafe code, since this crate writes none, and read here once
+//! measured.
 
 use crate::{CodecError, Result};
 
@@ -77,7 +78,10 @@ mod tests {
     use super::*;
 
     fn units(text: &str) -> Vec<u16> {
-        encode(text).expect("wide").units().to_vec()
+        encode(text)
+            .expect("text without a NUL should be a wide string")
+            .units()
+            .to_vec()
     }
 
     #[test]
@@ -85,14 +89,14 @@ mod tests {
         assert_eq!(units("Xö"), [0x58, 0xf6, 0]);
         assert_eq!(units(""), [0]);
         assert_eq!(units("\u{1F600}"), [0xd83d, 0xde00, 0]);
-        let path = terminated([0x41, 0x42]).expect("wide");
+        let path = terminated([0x41, 0x42]).expect("units without a NUL should be a wide string");
         assert_eq!(path.units(), [0x41, 0x42, 0]);
         assert_eq!(path.as_ptr(), path.units().as_ptr());
     }
 
     #[test]
     fn a_nul_inside_the_text_is_refused() {
-        let refused = encode("a\0b").expect_err("interior NUL");
+        let refused = encode("a\0b").expect_err("a NUL inside should be refused");
         assert!(refused.message.contains("code unit 1"), "{refused}");
         assert!(
             terminated([0x41, 0]).is_err(),

@@ -1,8 +1,9 @@
 //! A Windows resource file, `.res`: what a linker takes beside an
 //! executable's objects, written and read here ([`file`], [`resources`]),
 //! and an icon read from its `.ico` and filed as its images and the group
-//! that names them ([`Icon`]). Laid out as Microsoft documents a resource file's header, an
-//! icon file and `GRPICONDIR`, so no resource compiler runs.
+//! that names them ([`Icon`]). Laid out as Microsoft documents a resource
+//! file's header, an icon file and `GRPICONDIR`, so no resource compiler
+//! runs.
 //!
 //! One writer: until 2026-12-06 `Write-XmipBrand` wrote the mark's icon as a
 //! resource file in PowerShell, which each crate linked as it was. It makes
@@ -53,7 +54,12 @@ pub struct Resource {
 /// A resource over four gigabytes, or two of one type and name, which a
 /// linker refuses.
 pub fn file(resources: &[Resource]) -> Result<Vec<u8>> {
-    let mut written = Vec::new();
+    // Each entry's header of 32 bytes ([`HEADER`]) and its data padded.
+    let room: usize = resources
+        .iter()
+        .map(|one| 32 + one.data.len().next_multiple_of(4))
+        .sum();
+    let mut written = Vec::with_capacity(32 + room);
     entry(&mut written, (0, 0, 0), &[])?;
     for (at, resource) in resources.iter().enumerate() {
         let same = |other: &Resource| (other.kind, other.name) == (resource.kind, resource.name);
@@ -94,10 +100,11 @@ pub fn resources(file: &[u8]) -> Result<Vec<(u16, u16)>> {
         if at == 0 && (size != 0 || kind != 0) {
             return Err(refused("a first entry that is not the empty one"));
         }
-        let end = at.saturating_add(header).saturating_add(size);
-        if end > file.len() {
-            return Err(refused("an entry longer than what is left"));
-        }
+        let end = at
+            .checked_add(header)
+            .and_then(|end| end.checked_add(size))
+            .filter(|&end| end <= file.len())
+            .ok_or_else(|| refused("an entry longer than what is left"))?;
         if at > 0 {
             found.push((kind, name));
         }
@@ -153,7 +160,8 @@ impl Icon {
     pub fn resources(&self) -> Result<Vec<Resource>> {
         let count = u16::try_from(self.images.len())
             .map_err(|_| CodecError::new("an icon of more images than a group numbers"))?;
-        let mut group = Vec::new();
+        // Its header, then fourteen bytes naming each image.
+        let mut group = Vec::with_capacity(6 + 14 * self.images.len());
         group.u16_le(0).u16_le(1).u16_le(count);
         let mut filed = Vec::with_capacity(self.images.len() + 1);
         for (name, (said, image)) in (1..=count).zip(&self.images) {
@@ -229,7 +237,7 @@ mod tests {
         bytes.u16_le(0).u16_le(1).u16_le(2);
         let mut offset = 6 + 16 * 2;
         for (side, image) in [16_u8, 32].into_iter().zip(images) {
-            let length = u32::try_from(image.len()).expect("small");
+            let length = u32::try_from(image.len()).expect("a test image should fit a u32");
             bytes
                 .byte(side)
                 .byte(side)
@@ -250,9 +258,9 @@ mod tests {
     #[test]
     fn an_icon_is_filed_as_its_images_and_the_group_naming_them() {
         let filed = Icon::read(&ico())
-            .expect("an icon")
+            .expect("an icon file should read")
             .resources()
-            .expect("filed");
+            .expect("two images should be filed");
         let named: Vec<(u16, u16)> = filed.iter().map(|one| (one.kind, one.name)).collect();
         assert_eq!(named, vec![(ICON, 1), (ICON, 2), (ICON_GROUP, GROUP_NAME)]);
         assert_eq!(filed[1].data, vec![4, 5, 6, 7, 8]);
@@ -269,14 +277,15 @@ mod tests {
     #[test]
     fn a_resource_file_begins_empty_and_holds_each_resource_once() {
         let mut filed = Icon::read(&ico())
-            .expect("an icon")
+            .expect("an icon file should read")
             .resources()
-            .expect("filed");
-        let file = file(&filed).expect("a file");
+            .expect("two images should be filed");
+        let file = file(&filed).expect("resources each once should make a file");
         assert_eq!(&file[..8], &[0, 0, 0, 0, 32, 0, 0, 0]);
         assert_eq!(file.len() % 4, 0);
+        assert_eq!(file.capacity(), file.len(), "written in the room it takes");
         assert_eq!(
-            resources(&file).expect("read"),
+            resources(&file).expect("a written file should read back"),
             vec![(ICON, 1), (ICON, 2), (ICON_GROUP, GROUP_NAME)]
         );
         filed.push(filed[0].clone());

@@ -50,6 +50,17 @@ pub struct Streamed<R> {
     done: bool,
 }
 
+/// Where the reading is, not what it holds.
+impl<R> core::fmt::Debug for Streamed<R> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Streamed")
+            .field("base", &self.base)
+            .field("order", &self.order)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<R: BufRead> Streamed<R> {
     /// `input` read as one document, a byte order mark before it set aside.
     ///
@@ -106,10 +117,7 @@ impl<R: BufRead> Streamed<R> {
             Ok(cut) => cut,
             Err(quick_xml::Error::Io(failed)) => {
                 *done = true;
-                return Err(Unread::Input(std::io::Error::new(
-                    failed.kind(),
-                    failed.to_string(),
-                )));
+                return Err(Unread::Input(std::io::Error::new(failed.kind(), failed)));
             }
             Err(error) => {
                 *done = true;
@@ -182,9 +190,10 @@ mod tests {
     fn a_document_reads_the_same_whatever_size_its_bytes_arrive_in() {
         let text = "\u{feff}<?xml version=\"1.0\"?><!-- a comment --><o:order xmlns:o='urn:o' \
                     id=\"1\"><line>one &amp; two</line><![CDATA[<raw>]]><empty/></o:order>\n";
-        let whole = pieces(text, 4096).expect("reads");
+        let reads = "well-formed XML should read in pieces of any size";
+        let whole = pieces(text, 4096).expect(reads);
         for step in [1, 2, 3, 7, 16] {
-            assert_eq!(pieces(text, step).expect("reads"), whole, "{step}");
+            assert_eq!(pieces(text, step).expect(reads), whole, "{step}");
         }
         assert_eq!(whole.len(), 12);
         assert_eq!(whole[2].0, "<o:order>");

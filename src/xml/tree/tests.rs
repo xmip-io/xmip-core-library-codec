@@ -9,9 +9,12 @@ const ORDER: &str = r#"<?xml version="1.0"?>
   <empty xmlns=""/>
 </o:order>"#;
 
+const READS: &str = "a well-formed document should read";
+const HELD: &str = "the order should hold the element";
+
 #[test]
 fn elements_are_read_with_their_namespaces_attributes_and_text() {
-    let document = Document::parse(ORDER).expect("reads");
+    let document = Document::parse(ORDER).expect(READS);
     let root = document.root_element();
     assert_eq!(
         (root.name(), root.prefix(), root.local()),
@@ -29,19 +32,19 @@ fn elements_are_read_with_their_namespaces_attributes_and_text() {
     );
     let children: Vec<&str> = root.elements().map(Node::local).collect();
     assert_eq!(children, ["id", "line", "line", "empty"]);
-    let id = root.elements().next().expect("id");
+    let id = root.elements().next().expect(HELD);
     assert_eq!(id.text(), Some("A&1"));
-    let line = root.elements().nth(1).expect("line");
+    let line = root.elements().nth(1).expect(HELD);
     assert_eq!(line.namespace(), Some("urn:example:default"));
-    let empty = root.elements().nth(3).expect("empty");
+    let empty = root.elements().nth(3).expect(HELD);
     assert_eq!(empty.namespace(), None);
     assert!(empty.closed_itself());
 }
 
 #[test]
 fn text_and_cdata_side_by_side_are_one_text_and_a_string_value_is_every_text() {
-    let document = Document::parse(ORDER).expect("reads");
-    let second = document.root_element().elements().nth(2).expect("line");
+    let document = Document::parse(ORDER).expect(READS);
+    let second = document.root_element().elements().nth(2).expect(HELD);
     let children: Vec<Node<'_>> = second.children().collect();
     assert_eq!(children.len(), 2);
     assert_eq!(children[0].text(), Some("<raw> and more"));
@@ -55,7 +58,7 @@ fn text_and_cdata_side_by_side_are_one_text_and_a_string_value_is_every_text() {
             .root_element()
             .elements()
             .nth(1)
-            .expect("line")
+            .expect(HELD)
             .string_value(),
         "X"
     );
@@ -68,15 +71,15 @@ fn text_and_cdata_side_by_side_are_one_text_and_a_string_value_is_every_text() {
 
 #[test]
 fn every_node_knows_where_it_lies_and_ids_run_in_document_order() {
-    let document = Document::parse(ORDER).expect("reads");
+    let document = Document::parse(ORDER).expect(READS);
     let root = document.root_element();
-    let id = root.elements().next().expect("id");
+    let id = root.elements().next().expect(HELD);
     assert_eq!(&ORDER[id.range()], "<o:id>A&amp;1</o:id>");
     assert_eq!(&ORDER[id.open_end()..id.close_start()], "A&amp;1");
     let currency = root
         .attributes()
         .find(|a| a.local() == "currency")
-        .expect("currency");
+        .expect("the order should have a currency");
     assert_eq!(&ORDER[currency.range()], "SEK");
     assert_eq!(currency.owner(), root);
     let ids: Vec<usize> = root.descendants().map(Node::id).collect();
@@ -88,7 +91,7 @@ fn every_node_knows_where_it_lies_and_ids_run_in_document_order() {
 
 #[test]
 fn line_ends_and_an_attributes_white_space_are_read_as_xml_reads_them() {
-    let document = Document::parse("<a b=\"x\r\n\ty\">one\r\ntwo\rthree</a>").expect("reads");
+    let document = Document::parse("<a b=\"x\r\n\ty\">one\r\ntwo\rthree</a>").expect(READS);
     let root = document.root_element();
     assert_eq!(root.attribute("b"), Some("x  y"));
     assert_eq!(root.text(), Some("one\ntwo\nthree"));
@@ -96,14 +99,19 @@ fn line_ends_and_an_attributes_white_space_are_read_as_xml_reads_them() {
 
 #[test]
 fn an_owned_document_reads_the_same() {
-    let document = Document::parse_owned(ORDER.to_string(), &Options::default()).expect("reads");
+    let document = Document::parse_owned(ORDER.to_string(), &Options::default()).expect(READS);
     assert_eq!(document.root_element().local(), "order");
     assert_eq!(document.source(), ORDER);
 }
 
 #[test]
 fn what_the_estate_does_not_read_is_refused_where_it_stands() {
-    let refused = |text: &str| Document::parse(text).expect_err("refused");
+    let refused = |text: &str| {
+        let Err(refused) = Document::parse(text) else {
+            panic!("{text} should be refused");
+        };
+        refused
+    };
     let doctype = refused("<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>");
     assert!(doctype.message.contains("document type"), "{doctype}");
     assert_eq!(doctype.at, 0);
@@ -133,7 +141,12 @@ fn options_refuse_cdata_instructions_and_depth_past_what_they_allow() {
         cdata: false,
         instructions: false,
     };
-    let refused = |text: &str| Document::parse_with(text, &strict).expect_err("refused");
+    let refused = |text: &str| {
+        let Err(refused) = Document::parse_with(text, &strict) else {
+            panic!("{text} should be refused");
+        };
+        refused
+    };
     assert!(refused("<a><![CDATA[x]]></a>").message.contains("CDATA"));
     assert!(
         refused("<a><?pi x?></a>")

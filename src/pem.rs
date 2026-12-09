@@ -27,9 +27,12 @@ pub fn encode_wrapped(label: &str, der: &[u8], width: usize) -> String {
     out.push_str("-----BEGIN ");
     out.push_str(label);
     out.push_str("-----\n");
-    for line in text.as_bytes().chunks(width) {
-        out.push_str(&String::from_utf8_lossy(line));
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let (line, after) = rest.split_at_checked(width).unwrap_or((rest, ""));
+        out.push_str(line);
         out.push('\n');
+        rest = after;
     }
     out.push_str("-----END ");
     out.push_str(label);
@@ -94,23 +97,27 @@ impl<'a> Iterator for Blocks<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         const BEGIN: &str = "-----BEGIN ";
+        const END: &str = "-----END ";
         const DASHES: &str = "-----";
         let start = self.rest.find(BEGIN)?;
         let after = &self.rest[start + BEGIN.len()..];
-        let Some(close) = after.find(DASHES) else {
+        let Some((label, body)) = after.split_once(DASHES) else {
             self.rest = "";
             return Some(Err(CodecError::new("a PEM label that does not close")));
         };
-        let label = &after[..close];
-        let body = &after[close + DASHES.len()..];
-        let end = format!("-----END {label}-----");
-        let Some(stop) = body.find(&end) else {
+        // `-----END label-----`, found where it is without writing it out.
+        let ends = body.match_indices(END).map(|(at, _)| at).find(|&at| {
+            body[at + END.len()..]
+                .strip_prefix(label)
+                .is_some_and(|after| after.starts_with(DASHES))
+        });
+        let Some(stop) = ends else {
             self.rest = "";
             return Some(Err(CodecError::new(format!(
                 "a {label} block that does not end"
             ))));
         };
-        self.rest = &body[stop + end.len()..];
+        self.rest = &body[stop + END.len() + label.len() + DASHES.len()..];
         Some(Ok((label, &body[..stop])))
     }
 }
@@ -127,10 +134,11 @@ mod tests {
             encode("PRIVATE KEY", b"secret"),
             encode("CERTIFICATE", &der)
         );
+        let reads = "written blocks should read";
         assert!(text.lines().all(|line| line.len() <= LINE));
-        assert_eq!(decode("CERTIFICATE", &text).expect("reads"), vec![der]);
+        assert_eq!(decode("CERTIFICATE", &text).expect(reads), vec![der]);
         assert_eq!(
-            decode("CERTIFICATE REQUEST", &text).expect("none"),
+            decode("CERTIFICATE REQUEST", &text).expect(reads),
             [] as [Vec<u8>; 0]
         );
         assert!(decode("CERTIFICATE", "-----BEGIN CERTIFICATE-----\nAA").is_err());
@@ -138,13 +146,14 @@ mod tests {
 
     #[test]
     fn a_label_is_whole_so_a_request_is_never_a_certificate() {
+        let reads = "a written block should read";
         let text = encode("CERTIFICATE REQUEST", b"asked");
         assert_eq!(
-            decode("CERTIFICATE", &text).expect("reads"),
+            decode("CERTIFICATE", &text).expect(reads),
             [] as [Vec<u8>; 0]
         );
         assert_eq!(
-            decode("CERTIFICATE REQUEST", &text).expect("reads"),
+            decode("CERTIFICATE REQUEST", &text).expect(reads),
             [b"asked"]
         );
     }
@@ -156,7 +165,8 @@ mod tests {
             "subject=CN=x\r\n{}\r\ntrailing",
             written.replace('\n', "\r\n")
         );
-        assert_eq!(decode("CERTIFICATE", &crlf).expect("reads"), [vec![7; 100]]);
+        let read = decode("CERTIFICATE", &crlf).expect("a block in CRLF lines should read");
+        assert_eq!(read, [vec![7; 100]]);
     }
 
     #[test]
@@ -167,17 +177,21 @@ mod tests {
             encode("PRIVATE KEY", b"pkcs8")
         );
         let labels = ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"];
-        let (label, der) = first_of(&labels, &text).expect("reads").expect("a key");
+        let reads = "written blocks should read";
+        let (label, der) = first_of(&labels, &text)
+            .expect(reads)
+            .expect("a key should be found");
         assert_eq!((label, der.as_slice()), ("EC PRIVATE KEY", &b"sec1"[..]));
-        assert!(first_of(&labels, "no key here").expect("reads").is_none());
+        assert!(first_of(&labels, "no key here").expect(reads).is_none());
     }
 
     #[test]
     fn a_body_that_is_not_base64_is_refused_naming_its_label() {
         let text = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
-        let refused = decode("CERTIFICATE", text).expect_err("not base64");
+        let refused = decode("CERTIFICATE", text).expect_err("a body not base64 should be refused");
         assert!(refused.message.contains("CERTIFICATE"), "{refused}");
-        let unclosed = decode("CERTIFICATE", "-----BEGIN CERTIFICATE").expect_err("open");
+        let unclosed = decode("CERTIFICATE", "-----BEGIN CERTIFICATE")
+            .expect_err("a label that never closes should be refused");
         assert!(unclosed.message.contains("label"), "{unclosed}");
     }
 }

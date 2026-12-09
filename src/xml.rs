@@ -6,16 +6,16 @@
 //! cut by `quick-xml`, the one XML backend linked, and given back in the
 //! estate's terms ([`event`]); [`decoded`] reads bytes in the encoding they
 //! declare; [`reader`] reads text in memory a piece at a time, or a start
-//! tag at a time, and holds a document to its order, [`streamed`] does the same over
-//! bytes as they arrive, [`tree`] reads a document into a tree with its
-//! namespaces resolved and where each node lies, [`well_formed()`] holds
-//! bytes as they arrive to what the tree refuses, never holding them whole,
-//! and the flat scan
-//! ([`elements`], [`content`], [`text`], [`texts`], [`attribute`]) answers
-//! a protocol's one question of its flat document: an element by its local
-//! name, whatever its prefix. A Shape walking a Stream, a contract holding
-//! a document to a schema, a SAML gate, a BPMN design, a transport reading
-//! an answer and a conversion streaming a Stream all read here.
+//! tag at a time, and holds a document to its order, [`streamed`] does the
+//! same over bytes as they arrive, [`tree`] reads a document into a tree
+//! with its namespaces resolved and where each node lies, [`well_formed()`]
+//! holds bytes as they arrive to what the tree refuses, never holding them
+//! whole, and the flat scan ([`elements`], [`content`], [`text`],
+//! [`texts`], [`attribute`]) answers a protocol's one question of its flat
+//! document: an element by its local name, whatever its prefix. A Shape
+//! walking a Stream, a contract holding a document to a schema, a SAML
+//! gate, a BPMN design, a transport reading an answer and a conversion
+//! streaming a Stream all read here.
 //!
 //! **Character data.** Escaping what a writer puts between tags and in
 //! attribute values, and reading back what a reader takes out. Reading is
@@ -75,17 +75,23 @@ pub fn unescape(text: &str) -> Result<String> {
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        let end = after
-            .find(';')
-            .ok_or_else(|| CodecError::new("an XML entity is not terminated"))?;
-        out.push(entity(&after[..end])?);
-        rest = &after[end + 1..];
+    while let Some((plain, after)) = rest.split_once('&') {
+        out.push_str(plain);
+        let (character, then) = referenced(after)?;
+        out.push(character);
+        rest = then;
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// The entity or character reference `after` an `&` opens with, read, and
+/// what follows its `;`.
+fn referenced(after: &str) -> Result<(char, &str)> {
+    let (name, then) = after
+        .split_once(';')
+        .ok_or_else(|| CodecError::new("an XML entity is not terminated"))?;
+    Ok((entity(name)?, then))
 }
 
 /// What one entity or character reference, without its `&` and `;`,
@@ -133,7 +139,15 @@ pub fn line_ends(text: &str) -> Cow<'_, str> {
     if !text.contains('\r') {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((line, after)) = rest.split_once('\r') {
+        out.push_str(line);
+        out.push('\n');
+        rest = after.trim_prefix('\n');
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// An attribute's value as XML 1.0 reads it: line ends made one, then each
@@ -153,18 +167,17 @@ pub fn attribute_value(written: &str) -> Result<Cow<'_, str>> {
     let mut out = String::with_capacity(lined.len());
     let mut rest: &str = &lined;
     while let Some(at) = rest.find(['&', '\t', '\n']) {
-        out.push_str(&rest[..at]);
-        if rest.as_bytes()[at] == b'&' {
-            let after = &rest[at + 1..];
-            let end = after
-                .find(';')
-                .ok_or_else(|| CodecError::new("an XML entity is not terminated"))?;
-            out.push(entity(&after[..end])?);
-            rest = &after[end + 1..];
+        let (plain, special) = rest.split_at(at);
+        out.push_str(plain);
+        rest = if let Some(after) = special.strip_prefix('&') {
+            let (character, then) = referenced(after)?;
+            out.push(character);
+            then
         } else {
+            // A tab or a line feed, one byte, read as a space.
             out.push(' ');
-            rest = &rest[at + 1..];
-        }
+            &special[1..]
+        };
     }
     out.push_str(rest);
     Ok(Cow::Owned(out))
@@ -179,20 +192,27 @@ mod tests {
         let text = r#"in/<a> & "b" 'c'"#;
         let escaped = escape(text);
         assert_eq!(escaped, "in/&lt;a&gt; &amp; &quot;b&quot; 'c'");
-        assert_eq!(unescape(&escaped).expect("read"), text);
+        assert_eq!(unescape(&escaped).expect(READ), text);
     }
+
+    const READ: &str = "predefined entities and references should read";
 
     #[test]
     fn character_references_are_read_in_both_radixes() {
-        assert_eq!(unescape("jane&#64;corp").expect("read"), "jane@corp");
-        assert_eq!(unescape("jane&#x40;corp").expect("read"), "jane@corp");
-        assert_eq!(unescape("&apos;&#X41;&amp;").expect("read"), "'A&");
-        assert_eq!(unescape("plain").expect("read"), "plain");
+        assert_eq!(unescape("jane&#64;corp").expect(READ), "jane@corp");
+        assert_eq!(unescape("jane&#x40;corp").expect(READ), "jane@corp");
+        assert_eq!(unescape("&apos;&#X41;&amp;").expect(READ), "'A&");
+        assert_eq!(unescape("plain").expect(READ), "plain");
     }
 
     #[test]
     fn what_is_not_an_entity_is_refused_saying_which() {
-        let refused = |text: &str| unescape(text).expect_err("refused").message;
+        let refused = |text: &str| {
+            let Err(error) = unescape(text) else {
+                panic!("{text:?} should be refused");
+            };
+            error.message
+        };
         assert!(refused("a &nbsp; b").contains("&nbsp;"));
         assert!(refused("a & b").contains("not terminated"));
         assert!(refused("&#xD800;").contains("names no character"));
@@ -203,12 +223,13 @@ mod tests {
     fn line_ends_and_an_attributes_white_space_are_read_as_xml_reads_them() {
         assert_eq!(line_ends("a\r\nb\rc\n"), "a\nb\nc\n");
         assert!(matches!(line_ends("plain"), Cow::Borrowed("plain")));
+        assert_eq!(line_ends("\r\r\n\n\r"), "\n\n\n\n");
         assert_eq!(
-            attribute_value("a\r\n\tb&#10;c&amp;").expect("read"),
+            attribute_value("a\r\n\tb&#10;c&amp;").expect(READ),
             "a  b\nc&"
         );
         assert!(matches!(
-            attribute_value("plain").expect("read"),
+            attribute_value("plain").expect(READ),
             Cow::Borrowed("plain")
         ));
         assert!(attribute_value("&nbsp;").is_err());

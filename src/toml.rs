@@ -26,7 +26,10 @@ pub fn quote(text: &str) -> String {
 /// that makes no string of each value first.
 pub fn quote_into(out: &mut String, value: impl std::fmt::Display) {
     out.push('"');
-    // Writing to a String cannot fail.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "writing to a String cannot fail"
+    )]
     let _ = write!(Escaping(out), "{value}");
     out.push('"');
 }
@@ -169,17 +172,18 @@ mod tests {
             .chain([0x1_f600, 0x10_ffff])
             .filter_map(char::from_u32)
             .collect();
-        assert_eq!(unquote(&quote(&every)).expect("reads back"), every);
+        assert_eq!(
+            unquote(&quote(&every)).expect("quoted text should read back"),
+            every
+        );
     }
 
     #[test]
     fn a_prefix_leaves_what_follows() {
-        let (key, rest) = unquote_prefix(r#""a = b" = "v""#).expect("reads");
+        let reads = "a well-formed basic string should read";
+        let (key, rest) = unquote_prefix(r#""a = b" = "v""#).expect(reads);
         assert_eq!((key.as_str(), rest), ("a = b", r#" = "v""#));
-        assert_eq!(
-            unquote(r#""\U0001F600\u00E9""#).expect("reads"),
-            "\u{1f600}é"
-        );
+        assert_eq!(unquote(r#""\U0001F600\u00E9""#).expect(reads), "\u{1f600}é");
     }
 
     #[test]
@@ -198,6 +202,9 @@ mod tests {
         ] {
             assert!(unquote(bad).is_err(), "{bad:?} should be refused");
         }
-        assert_eq!(unquote("\"a\tb\"").expect("a raw tab is allowed"), "a\tb");
+        assert_eq!(
+            unquote("\"a\tb\"").expect("a raw tab should be allowed"),
+            "a\tb"
+        );
     }
 }

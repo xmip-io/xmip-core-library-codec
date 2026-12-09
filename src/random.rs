@@ -17,7 +17,7 @@
 /// standard library's `HashMap` keys assume — so a failure is a machine
 /// that cannot be trusted with a secret, not a condition to carry on past.
 pub fn fill(bytes: &mut [u8]) {
-    getrandom::fill(bytes).expect("the operating system's random source failed");
+    getrandom::fill(bytes).expect("the operating system's random source should not fail");
 }
 
 /// `N` bytes from the operating system's random source.

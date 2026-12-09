@@ -15,6 +15,8 @@
 //! `xcore::Clock`, read where a moment is taken (ADR-0068, amendment
 //! 2026-11-14).
 
+use std::fmt::Write as _;
+use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Seconds in a civil day; a leap second is not one of them.
@@ -140,9 +142,15 @@ pub const NANOS_A_SECOND: i128 = 1_000_000_000;
 #[must_use]
 pub fn rfc3339_nanos(unix_nanos: i128) -> String {
     let nanos = unix_nanos.rem_euclid(NANOS_A_SECOND);
-    let whole = CivilTime::from_unix_nanos(unix_nanos).rfc3339();
-
-    format!("{}.{nanos:09}Z", whole.trim_end_matches('Z'))
+    let mut text = CivilTime::from_unix_nanos(unix_nanos).rfc3339();
+    // The fraction is written over the `Z`, into the same text.
+    text.truncate(text.len() - 1);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "writing to a String cannot fail"
+    )]
+    let _ = write!(text, ".{nanos:09}Z");
+    text
 }
 
 /// A time of day to the nanosecond, as RFC 3339's `partial-time` writes it.
@@ -158,8 +166,9 @@ pub struct TimeOfDay {
     pub nanos: u32,
 }
 
-/// The number `text` spells in ASCII digits and nothing else.
-fn digits(text: &str) -> Option<u32> {
+/// The number `text` spells in ASCII digits and nothing else: no sign, no
+/// space, where `parse` would take a `+`.
+fn digits<T: FromStr>(text: &str) -> Option<T> {
     (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| text.parse().ok())?
 }
@@ -173,9 +182,9 @@ pub fn read_date(text: &str) -> Option<(i64, u32, u32)> {
         return None;
     }
     let (year, month, day) = (
-        i64::from(digits(&text[..4])?),
-        digits(&text[5..7])?,
-        digits(&text[8..])?,
+        digits::<i64>(&text[..4])?,
+        digits::<u32>(&text[5..7])?,
+        digits::<u32>(&text[8..])?,
     );
     let valid = (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month);
     valid.then_some((year, month, day))
@@ -190,9 +199,9 @@ pub fn read_time(text: &str) -> Option<(TimeOfDay, &str)> {
         return None;
     }
     let (hour, minute, second) = (
-        digits(text.get(..2)?)?,
-        digits(text.get(3..5)?)?,
-        digits(text.get(6..8)?)?,
+        digits::<u32>(text.get(..2)?)?,
+        digits::<u32>(text.get(3..5)?)?,
+        digits::<u32>(text.get(6..8)?)?,
     );
     if hour > 23 || minute > 59 || second > 60 {
         return None;
@@ -210,7 +219,7 @@ pub fn read_time(text: &str) -> Option<(TimeOfDay, &str)> {
             return None;
         }
         let kept = &fraction[..fraction.len().min(9)];
-        nanos = digits(kept)? * 10_u32.pow(9 - u32::try_from(kept.len()).ok()?);
+        nanos = digits::<u32>(kept)? * 10_u32.pow(9 - u32::try_from(kept.len()).ok()?);
     }
     let time = TimeOfDay {
         hour,
@@ -228,8 +237,8 @@ pub fn read_offset(text: &str) -> Option<i64> {
     match bytes {
         [b'Z' | b'z'] => Some(0),
         [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
-            let hours = digits(&text[1..3])?;
-            let minutes = digits(&text[4..])?;
+            let hours = digits::<u32>(&text[1..3])?;
+            let minutes = digits::<u32>(&text[4..])?;
             if hours > 23 || minutes > 59 {
                 return None;
             }
@@ -276,7 +285,7 @@ pub fn read_duration(text: &str) -> Option<u64> {
             'D' => 86_400,
             _ => return None,
         };
-        nanos = nanos.checked_add(whole(amount)?.checked_mul(seconds * 1_000_000_000)?)?;
+        nanos = nanos.checked_add(digits::<u64>(amount)?.checked_mul(seconds * 1_000_000_000)?)?;
     }
     for (amount, unit) in duration_parts(time.unwrap_or(""))? {
         let part = match (unit, amount.split_once('.')) {
@@ -286,15 +295,15 @@ pub fn read_duration(text: &str) -> Option<u64> {
                 let fraction = if kept.is_empty() {
                     0
                 } else {
-                    whole(kept)? * scale
+                    digits::<u64>(kept)? * scale
                 };
-                whole(seconds)?
+                digits::<u64>(seconds)?
                     .checked_mul(1_000_000_000)?
                     .checked_add(fraction)?
             }
-            ('H', None) => whole(amount)?.checked_mul(3_600_000_000_000)?,
-            ('M', None) => whole(amount)?.checked_mul(60_000_000_000)?,
-            ('S', None) => whole(amount)?.checked_mul(1_000_000_000)?,
+            ('H', None) => digits::<u64>(amount)?.checked_mul(3_600_000_000_000)?,
+            ('M', None) => digits::<u64>(amount)?.checked_mul(60_000_000_000)?,
+            ('S', None) => digits::<u64>(amount)?.checked_mul(1_000_000_000)?,
             _ => return None,
         };
         nanos = nanos.checked_add(part)?;
@@ -318,10 +327,6 @@ fn duration_parts(text: &str) -> Option<Vec<(&str, char)>> {
         start = at + c.len_utf8();
     }
     (start == text.len()).then_some(parts)
-}
-
-fn whole(text: &str) -> Option<u64> {
-    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
 }
 
 /// Whole seconds from the epoch to `at`, zero for a moment before it.
@@ -392,7 +397,8 @@ mod tests {
     use std::time::Duration;
 
     fn at(year: i64, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> CivilTime {
-        CivilTime::new(year, month, day, hour, minute, second).expect("a real moment")
+        CivilTime::new(year, month, day, hour, minute, second)
+            .expect("a test's fields should name a real moment")
     }
 
     #[test]
@@ -457,7 +463,7 @@ mod tests {
         assert_eq!(at(2026, 9, 10, 12, 0, 0).rfc3339(), "2026-09-10T12:00:00Z");
         let before = UNIX_EPOCH
             .checked_sub(Duration::from_secs(5))
-            .expect("earlier");
+            .expect("five seconds before the epoch should be a moment");
         assert_eq!(CivilTime::from_system_time(before), at(1970, 1, 1, 0, 0, 0));
         assert_eq!(CivilTime::from_unix(-5), at(1969, 12, 31, 23, 59, 55));
         let then = CivilTime::from_unix_nanos(1_800_000_000_999_999_999);
@@ -510,7 +516,7 @@ mod tests {
         ] {
             assert_eq!(read_date(wrong), None, "{wrong}");
         }
-        let (time, rest) = read_time("13:45:00.25+02:00").expect("a time");
+        let (time, rest) = read_time("13:45:00.25+02:00").expect("13:45:00.25 should be a time");
         assert_eq!((time.hour, time.minute, time.second), (13, 45, 0));
         assert_eq!(time.nanos, 250_000_000);
         assert_eq!(rest, "+02:00");

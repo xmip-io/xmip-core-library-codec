@@ -97,9 +97,8 @@ impl<'a> CharReader<'a> {
     pub fn peek_while(&self, mut keep: impl FnMut(char) -> bool) -> &'a str {
         let rest = self.rest();
         let end = rest
-            .char_indices()
-            .find(|&(_, character)| !keep(character))
-            .map_or(rest.len(), |(at, _)| at);
+            .find(|character: char| !keep(character))
+            .unwrap_or(rest.len());
         rest.get(..end).unwrap_or_default()
     }
 

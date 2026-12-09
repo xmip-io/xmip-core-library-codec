@@ -234,7 +234,7 @@ impl<'a> Document<'a> {
         self.root()
             .children()
             .find(|node| node.is_element())
-            .expect("a document read has a root element")
+            .expect("a document read should have a root element")
     }
 
     /// The node whose id is `id`, `None` past the last.
