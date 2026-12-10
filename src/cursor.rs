@@ -42,7 +42,7 @@ impl<'a> Cursor<'a> {
     /// What remains, not taken.
     #[must_use]
     pub fn remaining(&self) -> &'a [u8] {
-        &self.bytes[self.at.min(self.bytes.len())..]
+        self.bytes.get(self.at..).unwrap_or_default()
     }
 
     /// The next byte, not taken.
@@ -69,7 +69,7 @@ impl<'a> Cursor<'a> {
     /// whitespace JSON and XML both name.
     pub fn skip_whitespace(&mut self) {
         while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            self.at += 1;
+            self.advance(1);
         }
     }
 
@@ -78,19 +78,20 @@ impl<'a> Cursor<'a> {
     /// # Errors
     /// Fewer than `count` bytes remain.
     pub fn take(&mut self, count: usize) -> Result<&'a [u8]> {
-        let end = self
-            .at
-            .checked_add(count)
-            .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| {
-                CodecError::new(format!(
-                    "a field of {count} bytes runs past the end, {} remain",
-                    self.remaining().len()
-                ))
-            })?;
-        let slice = &self.bytes[self.at..end];
-        self.at = end;
-        Ok(slice)
+        let (taken, _) = self
+            .remaining()
+            .split_at_checked(count)
+            .ok_or_else(|| self.past_the_end(count))?;
+        self.advance(count);
+        Ok(taken)
+    }
+
+    /// The refusal of a field of `count` bytes where fewer remain.
+    fn past_the_end(&self, count: usize) -> CodecError {
+        CodecError::new(format!(
+            "a field of {count} bytes runs past the end, {} remain",
+            self.remaining().len()
+        ))
     }
 
     /// Everything that remains, taken.
@@ -111,8 +112,10 @@ impl<'a> Cursor<'a> {
             .iter()
             .position(|byte| *byte == delimiter)
             .ok_or_else(|| CodecError::new(format!("a field that no {delimiter:#04x} ends")))?;
-        self.at += length + 1;
-        Ok(&rest[..length])
+        let field = rest.get(..length).unwrap_or_default();
+        // Past the field and the delimiter after it, which lies within the bytes.
+        self.advance(length.saturating_add(1));
+        Ok(field)
     }
 
     /// Past the next `count` bytes.
@@ -128,9 +131,12 @@ impl<'a> Cursor<'a> {
     /// # Errors
     /// Fewer than `N` bytes remain.
     fn take_array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        let mut out = [0u8; N];
-        out.copy_from_slice(self.take(N)?);
-        Ok(out)
+        let (array, _) = self
+            .remaining()
+            .split_first_chunk::<N>()
+            .ok_or_else(|| self.past_the_end(N))?;
+        self.advance(N);
+        Ok(*array)
     }
 
     /// The next byte.
@@ -138,7 +144,8 @@ impl<'a> Cursor<'a> {
     /// # Errors
     /// Nothing remains.
     pub fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        let [byte] = self.take_array()?;
+        Ok(byte)
     }
 
     /// The next byte as a two's-complement integer.
@@ -155,7 +162,7 @@ impl<'a> Cursor<'a> {
     /// The bytes end inside the varint, or it runs past ten bytes.
     pub fn varint(&mut self) -> Result<u64> {
         let (value, length) = varint::decode(self.remaining())?;
-        self.at += length;
+        self.advance(length);
         Ok(value)
     }
 }
@@ -202,36 +209,38 @@ mod tests {
 
     #[test]
     fn fields_are_read_in_order_and_what_remains_is_what_was_not_read() {
+        let fits = "the field should fit in what remains";
         let mut cursor = Cursor::new(&[1, 0, 2, 3, 4, 5]);
-        assert_eq!(cursor.byte().expect("a byte"), 1);
-        assert_eq!(cursor.u16_be().expect("two"), 2);
-        cursor.skip(1).expect("one more");
+        assert_eq!(cursor.byte().expect(fits), 1);
+        assert_eq!(cursor.u16_be().expect(fits), 2);
+        cursor.skip(1).expect(fits);
         assert_eq!(cursor.position(), 4);
         assert_eq!(cursor.peek(), Some(4));
         assert_eq!(cursor.remaining(), &[4, 5]);
-        assert_eq!(cursor.take(2).expect("the rest"), &[4, 5]);
+        assert_eq!(cursor.take(2).expect(fits), &[4, 5]);
         assert!(cursor.is_empty());
         assert_eq!(cursor.peek(), None);
     }
 
     #[test]
     fn a_number_reads_in_the_byte_order_asked_for() {
+        let wide = "the number should fit in the bytes";
         let bytes = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
-        assert_eq!(Cursor::new(&bytes).u32_be().expect("be"), 0x0102_0304);
-        assert_eq!(Cursor::new(&bytes).u32_le().expect("le"), 0x0403_0201);
+        assert_eq!(Cursor::new(&bytes).u32_be().expect(wide), 0x0102_0304);
+        assert_eq!(Cursor::new(&bytes).u32_le().expect(wide), 0x0403_0201);
         assert_eq!(
-            Cursor::new(&bytes).u64_be().expect("be"),
+            Cursor::new(&bytes).u64_be().expect(wide),
             0x0102_0304_0506_0708
         );
-        assert_eq!(Cursor::new(&bytes).u16_le().expect("le"), 0x0201);
-        assert_eq!(Cursor::new(&[0xff, 0xfe]).i16_be().expect("be"), -2);
+        assert_eq!(Cursor::new(&bytes).u16_le().expect(wide), 0x0201);
+        assert_eq!(Cursor::new(&[0xff, 0xfe]).i16_be().expect(wide), -2);
         assert_eq!(
-            Cursor::new(&[0xfe, 0xff, 0xff, 0xff]).i32_le().expect("le"),
+            Cursor::new(&[0xfe, 0xff, 0xff, 0xff]).i32_le().expect(wide),
             -2
         );
-        assert_eq!(Cursor::new(&[0x80]).i8().expect("i8"), i8::MIN);
+        assert_eq!(Cursor::new(&[0x80]).i8().expect(wide), i8::MIN);
         let half = 0.5f64.to_le_bytes();
-        assert!((Cursor::new(&half).f64_le().expect("le") - 0.5).abs() < f64::EPSILON);
+        assert!((Cursor::new(&half).f64_le().expect(wide) - 0.5).abs() < f64::EPSILON);
         let mut short = Cursor::new(&bytes[..3]);
         assert!(short.u32_be().is_err());
         assert_eq!(short.position(), 0, "a refused read moves nothing");
@@ -240,7 +249,7 @@ mod tests {
     #[test]
     fn a_field_past_the_end_is_refused_and_moves_nothing() {
         let mut cursor = Cursor::new(&[1, 2]);
-        let error = cursor.take(3).expect_err("past the end");
+        let error = cursor.take(3).expect_err("three bytes should run past two");
         assert!(error.message.contains("runs past"), "{}", error.message);
         assert!(error.message.contains("2 remain"), "{}", error.message);
         assert_eq!(cursor.remaining(), &[1, 2]);
@@ -253,8 +262,9 @@ mod tests {
     #[test]
     fn a_delimited_field_is_taken_with_its_delimiter() {
         let mut cursor = Cursor::new(b"user\0db\0rest");
-        assert_eq!(cursor.take_until(0).expect("user"), b"user");
-        assert_eq!(cursor.take_until(0).expect("db"), b"db");
+        let ended = "a NUL should end the field";
+        assert_eq!(cursor.take_until(0).expect(ended), b"user");
+        assert_eq!(cursor.take_until(0).expect(ended), b"db");
         assert!(cursor.take_until(0).is_err(), "no NUL ends it");
         assert_eq!(cursor.remaining(), b"rest");
     }
@@ -277,9 +287,11 @@ mod tests {
     #[test]
     fn a_varint_is_read_where_the_cursor_is() {
         let mut cursor = Cursor::new(&[7, 0xac, 0x02, 0x80]);
-        cursor.skip(1).expect("skip");
-        assert_eq!(cursor.varint().expect("varint"), 300);
-        let error = cursor.varint().expect_err("cut off");
+        cursor.skip(1).expect("a byte should remain to skip");
+        assert_eq!(cursor.varint().expect("0xac 0x02 should be a varint"), 300);
+        let error = cursor
+            .varint()
+            .expect_err("a lone 0x80 should be a varint cut off");
         assert_eq!(error.message, "the bytes end inside a varint");
         assert_eq!(cursor.position(), 3);
     }

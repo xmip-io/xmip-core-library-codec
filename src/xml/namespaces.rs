@@ -1,8 +1,9 @@
 //! Namespaces in XML as the estate reads them, held alike by the tree
 //! ([`tree`](super::tree)) and by a document checked as it streams
-//! (`xml::well_formed`), each over its own record of what is in scope: which attribute declares a namespace, a name's prefix, what
-//! a prefix names, a prefix declared with no namespace and an attribute
-//! given twice — each refused in the same words wherever it is met.
+//! (`xml::well_formed`), each over its own record of what is in scope:
+//! which attribute declares a namespace, a name's prefix, what a prefix
+//! names, a prefix declared with no namespace and an attribute given twice
+//! — each refused in the same words wherever it is met.
 
 use super::tree::Refused;
 
@@ -23,8 +24,10 @@ pub(crate) fn declared(name: &str) -> Option<&str> {
 /// begins in it.
 #[must_use]
 pub(crate) fn prefixed(name: &str) -> (&str, usize) {
-    name.split_once(':')
-        .map_or(("", 0), |(prefix, _)| (prefix, prefix.len() + 1))
+    // The prefix and its colon lie within the name, so the sum fits.
+    name.split_once(':').map_or(("", 0), |(prefix, _)| {
+        (prefix, prefix.len().saturating_add(1))
+    })
 }
 
 /// What `prefix` names: `xml`, the XML namespace in every document, whatever
@@ -91,7 +94,7 @@ pub(crate) fn given_once<'a>(
     let twice = before.into_iter().any(|other| {
         other.name == this.name
             || (this.namespace.is_some()
-                && other.name[other.local..] == this.name[this.local..]
+                && other.name.get(other.local..) == this.name.get(this.local..)
                 && other.namespace == this.namespace)
     });
     if twice {
@@ -110,9 +113,12 @@ mod tests {
     #[test]
     fn a_declaration_s_prefix_is_a_slice_of_its_name_and_the_default_is_empty() {
         let name = "xmlns:o";
-        let prefix = declared(name).expect("declares");
+        let prefix = declared(name).expect("xmlns:o should declare a prefix");
         assert_eq!(prefix, "o");
-        assert!(std::ptr::eq(prefix.as_ptr(), name[6..].as_ptr()));
+        assert!(
+            name.get(6..)
+                .is_some_and(|rest| std::ptr::eq(prefix.as_ptr(), rest.as_ptr()))
+        );
         assert_eq!(declared("xmlns"), Some(""));
         assert_eq!(declared("xmlnsy"), None);
         assert_eq!(declared("id"), None);
@@ -126,7 +132,8 @@ mod tests {
         assert_eq!(resolved("xml", Some("bound"), pair, 0), Ok("xml"));
         assert_eq!(resolved("o", Some("urn:o"), pair, 0), Ok("urn:o"));
         assert_eq!(resolved("", None, pair, 0), Ok("none"));
-        let refused = resolved("p", None, pair, 7).expect_err("unbound");
+        let refused =
+            resolved("p", None, pair, 7).expect_err("an unbound prefix should be refused");
         assert_eq!(
             (refused.message.as_str(), refused.at),
             ("the prefix 'p' is bound to no namespace", 7)

@@ -41,10 +41,10 @@ impl Span {
         self.start..self.end
     }
 
-    /// How many bytes it covers.
+    /// How many bytes it covers; none where it ends before it starts.
     #[must_use]
     pub const fn len(self) -> usize {
-        self.end - self.start
+        self.end.saturating_sub(self.start)
     }
 
     /// Whether it covers none.
@@ -112,7 +112,7 @@ impl<'a> Tag<'a> {
     #[must_use]
     #[inline]
     pub fn name(&self) -> &'a str {
-        &self.content[..self.name]
+        self.content.get(..self.name).unwrap_or_default()
     }
 
     /// Its name without a prefix.
@@ -138,10 +138,13 @@ impl<'a> Tag<'a> {
     }
 
     /// Where `part`, a slice of the tag — an attribute's name or value as
-    /// [`Tag::attributes`] gives it — lies in the text read.
+    /// [`Tag::attributes`] gives it — lies in the text read. A position a
+    /// refusal names, it stops at its ceiling.
     #[must_use]
     pub fn at_of(&self, part: &str) -> usize {
-        self.at + 1 + offset(self.content, part)
+        self.at
+            .saturating_add(1)
+            .saturating_add(offset(self.content, part))
     }
 
     /// Its attributes in the order written. A name given twice is not
@@ -154,7 +157,7 @@ impl<'a> Tag<'a> {
         cut.with_checks(false);
         Attributes {
             cut,
-            at: self.at + 1,
+            at: self.at.saturating_add(1),
         }
     }
 }
@@ -224,7 +227,12 @@ pub(crate) fn piece(
         }),
         Shape::Start { .. } => return Err(Malformed::new("expected a tag", at)),
         Shape::End if named() => Event::End(content),
-        Shape::End => return Err(Malformed::new("expected an element name", at + 2)),
+        Shape::End => {
+            return Err(Malformed::new(
+                "expected an element name",
+                at.saturating_add(2),
+            ));
+        }
         Shape::Text => Event::Text(content),
         Shape::Reference => Event::Reference(content),
         Shape::CData => Event::CData(content),
@@ -278,10 +286,10 @@ pub(crate) fn shape(cut: &Cut<'_>) -> Option<Shape> {
 }
 
 fn instruction(content: &str, target: usize) -> Event<'_> {
-    let target = target.min(content.len());
+    let (target, data) = content.split_at_checked(target).unwrap_or((content, ""));
     Event::Instruction {
-        target: &content[..target],
-        data: content[target..].trim_start_matches([' ', '\t', '\r', '\n']),
+        target,
+        data: data.trim_start_matches([' ', '\t', '\r', '\n']),
     }
 }
 
@@ -324,11 +332,26 @@ pub(crate) fn kept<'b>(cut: Cut<'b>, held: &'b mut String) -> &'b str {
     }
 }
 
+/// `part`, a slice of `whole`, as `whole` lends it: for as long as `whole`
+/// lives, rather than the backend's buffer.
+#[inline]
+pub(crate) fn lent<'w>(whole: &'w str, part: &str) -> &'w str {
+    let start = offset(whole, part);
+    start
+        .checked_add(part.len())
+        .and_then(|end| whole.get(start..end))
+        .unwrap_or_default()
+}
+
 /// Where `part`, a slice of `whole`, begins in it.
 #[inline]
 pub(crate) fn offset(whole: &str, part: &str) -> usize {
-    let at = (part.as_ptr() as usize).wrapping_sub(whole.as_ptr() as usize);
-    debug_assert!(at + part.len() <= whole.len(), "a part outside the whole");
+    let at = part.as_ptr().addr().wrapping_sub(whole.as_ptr().addr());
+    debug_assert!(
+        at.checked_add(part.len())
+            .is_some_and(|end| end <= whole.len()),
+        "a part outside the whole"
+    );
     at
 }
 

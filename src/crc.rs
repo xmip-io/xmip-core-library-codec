@@ -1,4 +1,4 @@
-//! Cyclic redundancy checks: one implementation, parameterised the way the
+//! Cyclic redundancy checks: one implementation, parameterized the way the
 //! CRC catalogue writes every CRC down (Williams's model: width,
 //! polynomial, initial value, reflection in and out, final XOR), and each
 //! CRC a protocol frames with a named constant of it.
@@ -58,7 +58,7 @@ macro_rules! register {
 
 register!(u8, u16, u32, u64);
 
-/// One CRC, as the catalogue parameterises it.
+/// One CRC, as the catalogue parameterizes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Crc<R> {
     /// The generator polynomial, top bit implied, written unreflected.
@@ -98,6 +98,11 @@ checksum!(u8, u16, u32, u64);
 
 impl<R: Register> Crc<R> {
     /// The CRC of `bytes`, bit by bit as the catalogue defines it.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the register moves a bit at a time and a byte enters its top eight: \
+                  every shift is within its width, eight bits at least"
+    )]
     fn of(&self, bytes: &[u8]) -> R {
         let register = if self.reflect_in {
             let polynomial = self.polynomial.reflect();

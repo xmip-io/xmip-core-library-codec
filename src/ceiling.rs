@@ -30,7 +30,8 @@ mod tests {
     #[test]
     fn a_size_at_the_ceiling_fits_and_one_byte_over_is_refused() {
         assert!(within(8, 8, "one test frame carries").is_ok());
-        let error = within(9, 8, "one test frame carries").expect_err("over");
+        let error = within(9, 8, "one test frame carries")
+            .expect_err("nine bytes should be over a ceiling of eight");
         assert_eq!(
             error.message,
             "9 bytes is over the 8 one test frame carries"

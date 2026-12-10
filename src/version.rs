@@ -51,6 +51,11 @@ const BINARY: u16 = 0;
 
 /// What a program says it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the struct is the whole version resource and `version` the number cargo writes; \
+              a field renamed is every caller's signature changed"
+)]
 pub struct Version<'a> {
     /// What it is, which Task Manager shows as the process: `FileDescription`.
     pub description: &'a str,
@@ -93,9 +98,8 @@ impl Version<'_> {
         let declared = format!("{LANGUAGE:04X}{CODE_PAGE:04X}");
         let table = node(&declared, TEXT, (&[], 0), &strings)?;
         let string_info = node("StringFileInfo", TEXT, (&[], 0), &[table])?;
-        let mut translation = Vec::new();
-        translation.u16_le(LANGUAGE).u16_le(CODE_PAGE);
-        let var = node("Translation", BINARY, (&translation, 4), &[])?;
+        let translation = [LANGUAGE.to_le_bytes(), CODE_PAGE.to_le_bytes()];
+        let var = node("Translation", BINARY, (translation.as_flattened(), 4), &[])?;
         let var_info = node("VarFileInfo", TEXT, (&[], 0), &[var])?;
         let fixed = fixed(numbered(self.version)?);
         node(
@@ -137,8 +141,9 @@ pub fn strings(block: &[u8]) -> Result<Vec<(String, String)>> {
         }
         for table in children(info.children)? {
             for string in children(table.children)? {
-                let text = utf16::decode(string.value)?;
-                said.push((string.key, text.trim_end_matches('\0').to_string()));
+                let mut text = utf16::decode(string.value)?;
+                text.truncate(text.trim_end_matches('\0').len());
+                said.push((string.key, text));
             }
         }
     }
@@ -170,6 +175,10 @@ fn halves(value: u32) -> [u16; 2] {
 
 /// The four numbers of `version`: the first three parts, cut before any
 /// `-` or `+`, and a build of 0.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a ParseIntError says the part is no number in range, which the refusal says"
+)]
 fn numbered(version: &str) -> Result<[u16; 4]> {
     let release = version.split(['-', '+']).next().unwrap_or_default();
     let mut numbers = [0_u16; 4];
@@ -204,6 +213,10 @@ fn fixed([major, minor, patch, build]: [u16; 4]) -> Vec<u8> {
 
 /// A string of the string table: `key` and `text`, the text counted in
 /// code units, its ending NUL among them.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the count does not fit, which the refusal says"
+)]
 fn text_node(key: &str, text: &str) -> Result<Vec<u8>> {
     if text.contains('\0') {
         return Err(CodecError::new(format!(
@@ -219,14 +232,32 @@ fn text_node(key: &str, text: &str) -> Result<Vec<u8>> {
 /// One node: its length, its value's length, its type, its key ended by a
 /// NUL and padded to four bytes, its value, and each child begun on four.
 /// Every node begins on four bytes, so four here is four in the block.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the length does not fit, which the refusal says"
+)]
 fn node(
     key: &str,
     kind: u16,
     (value, counted): (&[u8], u16),
     children: &[Vec<u8>],
 ) -> Result<Vec<u8>> {
-    let mut bytes = vec![0; 6];
-    bytes.bytes(&utf16::encode(key)).u16_le(0);
+    // The header, the key and its NUL, then the value and each child, each
+    // padded by at most three: a room set aside, which stops at its ceiling.
+    let room = key
+        .len()
+        .saturating_mul(2)
+        .saturating_add(11)
+        .saturating_add(value.len());
+    let room = children.iter().fold(room, |room, child| {
+        room.saturating_add(child.len()).saturating_add(3)
+    });
+    let mut bytes = Vec::with_capacity(room);
+    bytes.resize(6, 0);
+    for unit in key.encode_utf16() {
+        bytes.u16_le(unit);
+    }
+    bytes.u16_le(0);
     padded(&mut bytes);
     bytes.bytes(value);
     for child in children {
@@ -234,9 +265,10 @@ fn node(
         bytes.bytes(child);
     }
     let length = u16::try_from(bytes.len()).map_err(|_| refused("a node that long"))?;
-    bytes[0..2].copy_from_slice(&length.to_le_bytes());
-    bytes[2..4].copy_from_slice(&counted.to_le_bytes());
-    bytes[4..6].copy_from_slice(&kind.to_le_bytes());
+    let header = [length, counted, kind].map(u16::to_le_bytes);
+    for (slot, byte) in bytes.iter_mut().zip(header.as_flattened()) {
+        *slot = *byte;
+    }
     Ok(bytes)
 }
 
@@ -253,6 +285,10 @@ struct Read<'a> {
 }
 
 /// The node `bytes` begin with, and its length.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a FromUtf16Error says only that the key is not UTF-16, which the refusal says"
+)]
 fn read(bytes: &[u8]) -> Result<(Read<'_>, usize)> {
     let mut cursor = Cursor::new(bytes);
     let length = usize::from(cursor.u16_le()?);
@@ -262,25 +298,31 @@ fn read(bytes: &[u8]) -> Result<(Read<'_>, usize)> {
         .get(..length)
         .filter(|_| length >= 6)
         .ok_or_else(|| refused("a node longer than its bytes"))?;
-    let mut units = Vec::new();
-    let mut at = 6;
-    loop {
-        let unit = node
-            .get(at..at + 2)
-            .ok_or_else(|| refused("a key not ended"))?;
-        at += 2;
-        match u16::from_le_bytes([unit[0], unit[1]]) {
-            0 => break,
-            unit => units.push(unit),
-        }
-    }
-    let key = String::from_utf16(&units).map_err(|_| refused("a key that is not UTF-16"))?;
-    let start = at.next_multiple_of(4).min(length);
-    let size = if kind == TEXT { counted * 2 } else { counted };
-    let value = node
-        .get(start..start + size)
-        .ok_or_else(|| refused("a value longer than its node"))?;
-    let children = &node[(start + size).next_multiple_of(4).min(length)..];
+    let (units, _) = node.get(6..).unwrap_or_default().as_chunks::<2>();
+    let ended = units
+        .iter()
+        .position(|unit| *unit == [0, 0])
+        .ok_or_else(|| refused("a key not ended"))?;
+    let key = String::from_utf16le(units.get(..ended).unwrap_or_default().as_flattened())
+        .map_err(|_| refused("a key that is not UTF-16"))?;
+    // The value after the header and the key with its NUL, on four bytes.
+    let beyond = || refused("a value longer than its node");
+    let start = ended
+        .checked_add(1)
+        .and_then(|units| units.checked_mul(2))
+        .and_then(|key| key.checked_add(6))
+        .and_then(|end| end.checked_next_multiple_of(4))
+        .ok_or_else(beyond)?
+        .min(length);
+    let size = if kind == TEXT {
+        counted.checked_mul(2).ok_or_else(beyond)?
+    } else {
+        counted
+    };
+    let end = start.checked_add(size).ok_or_else(beyond)?;
+    let value = node.get(start..end).ok_or_else(beyond)?;
+    let after = end.checked_next_multiple_of(4).ok_or_else(beyond)?;
+    let children = node.get(after.min(length)..).unwrap_or_default();
     Ok((
         Read {
             key,
@@ -296,9 +338,12 @@ fn children(bytes: &[u8]) -> Result<Vec<Read<'_>>> {
     let mut nodes = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
-        let (node, length) = read(&bytes[at..])?;
+        let (node, length) = read(bytes.get(at..).unwrap_or_default())?;
         nodes.push(node);
-        at = (at + length).next_multiple_of(4);
+        at = at
+            .checked_add(length)
+            .and_then(|end| end.checked_next_multiple_of(4))
+            .ok_or_else(|| refused("a node longer than its bytes"))?;
     }
     Ok(nodes)
 }
@@ -309,8 +354,15 @@ fn refused(what: &str) -> CodecError {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test reads the block it wrote itself; a byte missing fails the test"
+)]
 mod tests {
     use super::*;
+
+    const BLOCK: &str = "a sound version should make a block";
+    const BACK: &str = "a written block should read back";
 
     const NODE: Version<'static> = Version {
         description: "Xmip node",
@@ -322,8 +374,8 @@ mod tests {
 
     #[test]
     fn a_block_says_what_the_program_is_and_reads_back_whole() {
-        let block = NODE.block().expect("a block");
-        let said = strings(&block).expect("its strings");
+        let block = NODE.block().expect(BLOCK);
+        let said = strings(&block).expect(BACK);
         let find = |key: &str| {
             said.iter()
                 .find(|(named, _)| named == key)
@@ -336,7 +388,7 @@ mod tests {
         assert_eq!(find("ProductVersion"), Some("0.1.1"));
         assert_eq!(find("InternalName"), Some("xmip-service"));
         assert_eq!(find("OriginalFilename"), Some("xmip-service.exe"));
-        assert_eq!(numbers(&block).expect("its numbers"), [0, 1, 1, 0]);
+        assert_eq!(numbers(&block).expect(BACK), [0, 1, 1, 0]);
     }
 
     /// Microsoft's layout: the block's length is its own, its value the
@@ -345,7 +397,7 @@ mod tests {
     /// header, 32 of key, two of padding).
     #[test]
     fn the_block_is_laid_out_as_windows_reads_it() {
-        let block = NODE.block().expect("a block");
+        let block = NODE.block().expect(BLOCK);
         assert_eq!(
             usize::from(u16::from_le_bytes([block[0], block[1]])),
             block.len()
@@ -362,11 +414,11 @@ mod tests {
             version: "2.10.300-rc.1+build",
             ..NODE
         };
-        let block = version.block().expect("a block");
-        assert_eq!(numbers(&block).expect("numbers"), [2, 10, 300, 0]);
+        let block = version.block().expect(BLOCK);
+        assert_eq!(numbers(&block).expect(BACK), [2, 10, 300, 0]);
         assert!(
             strings(&block)
-                .expect("strings")
+                .expect(BACK)
                 .contains(&("FileVersion".into(), "2.10.300-rc.1+build".into()))
         );
     }
@@ -386,14 +438,14 @@ mod tests {
 
     #[test]
     fn the_block_is_filed_as_the_one_version_resource_beside_an_icon() {
-        let filed = NODE.resource().expect("filed");
+        let filed = NODE.resource().expect(BLOCK);
         assert_eq!(
             (filed.kind, filed.name, filed.language),
             (KIND, NAME, LANGUAGE)
         );
-        let file = crate::resource::file(&[filed]).expect("a file");
+        let file = crate::resource::file(&[filed]).expect("one resource should make a file");
         assert_eq!(
-            crate::resource::resources(&file).expect("read"),
+            crate::resource::resources(&file).expect(BACK),
             vec![(KIND, NAME)]
         );
     }

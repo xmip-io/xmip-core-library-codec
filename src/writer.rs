@@ -28,7 +28,7 @@ pub trait ByteWriter {
     /// ([`varint::encoded`]).
     fn varint(&mut self, value: u64) -> &mut Self {
         let (bytes, length) = varint::encoded(value);
-        self.bytes(&bytes[..length])
+        self.bytes(bytes.get(..length).unwrap_or_default())
     }
 
     /// `value`, big-endian.
@@ -177,31 +177,32 @@ mod tests {
             .f64_le(-0.25)
             .varint(300)
             .bytes(b"end");
-        assert_eq!(&out[2..6], &[1, 2, 2, 1]);
+        assert_eq!(out.get(2..6), Some([1, 2, 2, 1].as_slice()));
+        let back = "each field written should read back in order";
         let mut cursor = Cursor::new(&out);
-        assert_eq!(cursor.byte().expect("u8"), 1);
-        assert_eq!(cursor.i8().expect("i8"), -1);
-        assert_eq!(cursor.u16_be().expect("u16"), 0x0102);
-        assert_eq!(cursor.u16_le().expect("u16"), 0x0102);
-        assert_eq!(cursor.u32_be().expect("u32"), 7);
-        assert_eq!(cursor.u32_le().expect("u32"), 7);
-        assert_eq!(cursor.u64_be().expect("u64"), 1 << 40);
-        assert_eq!(cursor.u64_le().expect("u64"), 1 << 40);
-        assert_eq!(cursor.i16_be().expect("i16"), -2);
-        assert_eq!(cursor.i16_le().expect("i16"), -2);
-        assert_eq!(cursor.i32_be().expect("i32"), -70_000);
-        assert_eq!(cursor.i32_le().expect("i32"), -70_000);
-        assert_eq!(cursor.i64_be().expect("i64"), i64::MIN);
-        assert_eq!(cursor.i64_le().expect("i64"), i64::MIN);
-        assert_eq!(cursor.u128_be().expect("u128"), u128::MAX - 1);
-        assert_eq!(cursor.u128_le().expect("u128"), 7);
-        assert_eq!(cursor.i128_be().expect("i128"), -5);
-        assert_eq!(cursor.i128_le().expect("i128"), i128::MIN);
-        assert!((cursor.f32_be().expect("f32") - 1.5).abs() < f32::EPSILON);
-        assert!((cursor.f32_le().expect("f32") - 1.5).abs() < f32::EPSILON);
-        assert!((cursor.f64_be().expect("f64") + 0.25).abs() < f64::EPSILON);
-        assert!((cursor.f64_le().expect("f64") + 0.25).abs() < f64::EPSILON);
-        assert_eq!(cursor.varint().expect("varint"), 300);
+        assert_eq!(cursor.byte().expect(back), 1);
+        assert_eq!(cursor.i8().expect(back), -1);
+        assert_eq!(cursor.u16_be().expect(back), 0x0102);
+        assert_eq!(cursor.u16_le().expect(back), 0x0102);
+        assert_eq!(cursor.u32_be().expect(back), 7);
+        assert_eq!(cursor.u32_le().expect(back), 7);
+        assert_eq!(cursor.u64_be().expect(back), 1 << 40);
+        assert_eq!(cursor.u64_le().expect(back), 1 << 40);
+        assert_eq!(cursor.i16_be().expect(back), -2);
+        assert_eq!(cursor.i16_le().expect(back), -2);
+        assert_eq!(cursor.i32_be().expect(back), -70_000);
+        assert_eq!(cursor.i32_le().expect(back), -70_000);
+        assert_eq!(cursor.i64_be().expect(back), i64::MIN);
+        assert_eq!(cursor.i64_le().expect(back), i64::MIN);
+        assert_eq!(cursor.u128_be().expect(back), u128::MAX - 1);
+        assert_eq!(cursor.u128_le().expect(back), 7);
+        assert_eq!(cursor.i128_be().expect(back), -5);
+        assert_eq!(cursor.i128_le().expect(back), i128::MIN);
+        assert!((cursor.f32_be().expect(back) - 1.5).abs() < f32::EPSILON);
+        assert!((cursor.f32_le().expect(back) - 1.5).abs() < f32::EPSILON);
+        assert!((cursor.f64_be().expect(back) + 0.25).abs() < f64::EPSILON);
+        assert!((cursor.f64_le().expect(back) + 0.25).abs() < f64::EPSILON);
+        assert_eq!(cursor.varint().expect(back), 300);
         assert_eq!(cursor.take_rest(), b"end");
     }
 }

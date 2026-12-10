@@ -37,7 +37,7 @@ mod tests {
         assert!(within(MAX_DEPTH, "a test tree").is_ok());
         assert_eq!(
             within(MAX_DEPTH + 1, "a test tree")
-                .expect_err("deeper")
+                .expect_err("a level past the most should be refused")
                 .message,
             "a test tree nests past the 64 levels Xmip reads"
         );

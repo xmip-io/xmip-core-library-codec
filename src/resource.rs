@@ -1,8 +1,9 @@
 //! A Windows resource file, `.res`: what a linker takes beside an
 //! executable's objects, written and read here ([`file`], [`resources`]),
 //! and an icon read from its `.ico` and filed as its images and the group
-//! that names them ([`Icon`]). Laid out as Microsoft documents a resource file's header, an
-//! icon file and `GRPICONDIR`, so no resource compiler runs.
+//! that names them ([`Icon`]). Laid out as Microsoft documents a resource
+//! file's header, an icon file and `GRPICONDIR`, so no resource compiler
+//! runs.
 //!
 //! One writer: until 2026-12-06 `Write-XmipBrand` wrote the mark's icon as a
 //! resource file in PowerShell, which each crate linked as it was. It makes
@@ -53,11 +54,20 @@ pub struct Resource {
 /// A resource over four gigabytes, or two of one type and name, which a
 /// linker refuses.
 pub fn file(resources: &[Resource]) -> Result<Vec<u8>> {
-    let mut written = Vec::new();
+    // The empty entry's header, then each entry's of 32 bytes ([`HEADER`])
+    // and its data padded.
+    let room = resources
+        .iter()
+        .try_fold(32_usize, |room, one| {
+            let padded = one.data.len().checked_next_multiple_of(4)?;
+            room.checked_add(padded)?.checked_add(32)
+        })
+        .ok_or_else(|| refused("a resource that large"))?;
+    let mut written = Vec::with_capacity(room);
     entry(&mut written, (0, 0, 0), &[])?;
     for (at, resource) in resources.iter().enumerate() {
         let same = |other: &Resource| (other.kind, other.name) == (resource.kind, resource.name);
-        if resources[..at].iter().any(same) {
+        if resources.iter().take(at).any(same) {
             return Err(CodecError::new(format!(
                 "a resource file holds one resource of type {} named {}, not two",
                 resource.kind, resource.name
@@ -79,11 +89,15 @@ pub fn file(resources: &[Resource]) -> Result<Vec<u8>> {
 /// Bytes that are no resource file: one not begun by the empty entry, a
 /// header cut short or longer than what is left, or a type or a name given
 /// as text, which no resource Xmip files has.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the value does not fit, which the refusal says"
+)]
 pub fn resources(file: &[u8]) -> Result<Vec<(u16, u16)>> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < file.len() {
-        let mut cursor = Cursor::new(&file[at..]);
+        let mut cursor = Cursor::new(file.get(at..).unwrap_or_default());
         let size = usize::try_from(cursor.u32_le()?).map_err(|_| refused("a size"))?;
         let header = usize::try_from(cursor.u32_le()?).map_err(|_| refused("a header"))?;
         let (type_mark, kind) = (cursor.u16_le()?, cursor.u16_le()?);
@@ -94,14 +108,17 @@ pub fn resources(file: &[u8]) -> Result<Vec<(u16, u16)>> {
         if at == 0 && (size != 0 || kind != 0) {
             return Err(refused("a first entry that is not the empty one"));
         }
-        let end = at.saturating_add(header).saturating_add(size);
-        if end > file.len() {
-            return Err(refused("an entry longer than what is left"));
-        }
+        let end = at
+            .checked_add(header)
+            .and_then(|end| end.checked_add(size))
+            .filter(|&end| end <= file.len())
+            .ok_or_else(|| refused("an entry longer than what is left"))?;
         if at > 0 {
             found.push((kind, name));
         }
-        at = end.next_multiple_of(4);
+        at = end
+            .checked_next_multiple_of(4)
+            .ok_or_else(|| refused("an entry longer than what is left"))?;
     }
     Ok(found)
 }
@@ -150,12 +167,18 @@ impl Icon {
     ///
     /// # Errors
     /// More images than a group can number.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a TryFromIntError says only that the count does not fit, which the refusal says"
+    )]
     pub fn resources(&self) -> Result<Vec<Resource>> {
         let count = u16::try_from(self.images.len())
             .map_err(|_| CodecError::new("an icon of more images than a group numbers"))?;
-        let mut group = Vec::new();
+        // Its header, then fourteen bytes naming each image: at most a
+        // u16's count of them, so the room fits.
+        let mut group = Vec::with_capacity(usize::from(count).saturating_mul(14).saturating_add(6));
         group.u16_le(0).u16_le(1).u16_le(count);
-        let mut filed = Vec::with_capacity(self.images.len() + 1);
+        let mut filed = Vec::with_capacity(usize::from(count).saturating_add(1));
         for (name, (said, image)) in (1..=count).zip(&self.images) {
             group.bytes(said).u16_le(name);
             filed.push(Resource {
@@ -188,6 +211,10 @@ const fn memory(kind: u16) -> u16 {
 
 /// One entry of a resource file: `data` under its type, name and language,
 /// padded to four bytes.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the size does not fit, which the refusal says"
+)]
 fn entry(
     written: &mut Vec<u8>,
     (kind, name, language): (u16, u16, u16),
@@ -208,7 +235,11 @@ fn entry(
         .u32_le(0)
         .u32_le(0);
     written.bytes(data);
-    written.resize(written.len().next_multiple_of(4), 0);
+    let padded = written
+        .len()
+        .checked_next_multiple_of(4)
+        .ok_or_else(|| refused("a resource that large"))?;
+    written.resize(padded, 0);
     Ok(())
 }
 
@@ -218,6 +249,11 @@ fn refused(what: &str) -> CodecError {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "a test reads and counts the bytes it filed itself; a miss fails the test"
+)]
 mod tests {
     use super::*;
 
@@ -229,7 +265,7 @@ mod tests {
         bytes.u16_le(0).u16_le(1).u16_le(2);
         let mut offset = 6 + 16 * 2;
         for (side, image) in [16_u8, 32].into_iter().zip(images) {
-            let length = u32::try_from(image.len()).expect("small");
+            let length = u32::try_from(image.len()).expect("a test image should fit a u32");
             bytes
                 .byte(side)
                 .byte(side)
@@ -250,9 +286,9 @@ mod tests {
     #[test]
     fn an_icon_is_filed_as_its_images_and_the_group_naming_them() {
         let filed = Icon::read(&ico())
-            .expect("an icon")
+            .expect("an icon file should read")
             .resources()
-            .expect("filed");
+            .expect("two images should be filed");
         let named: Vec<(u16, u16)> = filed.iter().map(|one| (one.kind, one.name)).collect();
         assert_eq!(named, vec![(ICON, 1), (ICON, 2), (ICON_GROUP, GROUP_NAME)]);
         assert_eq!(filed[1].data, vec![4, 5, 6, 7, 8]);
@@ -269,14 +305,15 @@ mod tests {
     #[test]
     fn a_resource_file_begins_empty_and_holds_each_resource_once() {
         let mut filed = Icon::read(&ico())
-            .expect("an icon")
+            .expect("an icon file should read")
             .resources()
-            .expect("filed");
-        let file = file(&filed).expect("a file");
+            .expect("two images should be filed");
+        let file = file(&filed).expect("resources each once should make a file");
         assert_eq!(&file[..8], &[0, 0, 0, 0, 32, 0, 0, 0]);
         assert_eq!(file.len() % 4, 0);
+        assert_eq!(file.capacity(), file.len(), "written in the room it takes");
         assert_eq!(
-            resources(&file).expect("read"),
+            resources(&file).expect("a written file should read back"),
             vec![(ICON, 1), (ICON, 2), (ICON_GROUP, GROUP_NAME)]
         );
         filed.push(filed[0].clone());

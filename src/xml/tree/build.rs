@@ -56,8 +56,11 @@ pub(super) fn build<'a>(source: Cow<'a, str>, options: &Options) -> Result<Docum
             builder.take(piece.event, piece.span)?;
         }
         let mut parts = builder.parts;
-        parts.nodes[0].end = parts.nodes.len();
-        parts.nodes[0].span = Span::new(0, text.len());
+        let count = parts.nodes.len();
+        if let Some(root) = parts.nodes.first_mut() {
+            root.end = count;
+            root.span = Span::new(0, text.len());
+        }
         parts
     };
     Ok(Document {
@@ -101,7 +104,12 @@ impl<'s> Builder<'s> {
 
     fn span(&self, part: &str) -> Span {
         let start = offset(self.source, part);
-        Span::new(start, start + part.len())
+        Span::new(start, start.saturating_add(part.len()))
+    }
+
+    /// What the source holds at `span`, a span of its own.
+    fn source_at(&self, span: Span) -> &'s str {
+        self.source.get(span.range()).unwrap_or_default()
     }
 
     fn take(&mut self, event: Event<'s>, whole: Span) -> Result<(), Refused> {
@@ -113,7 +121,9 @@ impl<'s> Builder<'s> {
             Event::Reference(name) => {
                 let character =
                     entity(name).map_err(|why| Refused::new(why.message, whole.start))?;
-                self.text(whole, Cow::Owned(character.to_string()), None);
+                let mut bytes = [0; 4];
+                let read = character.encode_utf8(&mut bytes);
+                self.text(whole, Cow::Borrowed(read), None);
             }
             Event::CData(_) if !self.options.cdata => {
                 return Err(Refused::new(
@@ -157,8 +167,8 @@ impl<'s> Builder<'s> {
         let Some(top) = self.open.last_mut() else {
             return index;
         };
-        if let Some(last) = top.last {
-            self.parts.nodes[last].next = index;
+        if let Some(before) = top.last.and_then(|last| self.parts.nodes.get_mut(last)) {
+            before.next = index;
         }
         top.last = Some(index);
         top.text = text;
@@ -167,7 +177,7 @@ impl<'s> Builder<'s> {
             kind,
             parent,
             next: 0,
-            end: index + 1,
+            end: index.saturating_add(1),
             span,
         });
         index
@@ -186,7 +196,7 @@ impl<'s> Builder<'s> {
             self.attach(Kind::Text(value), whole, true);
             return;
         };
-        let Kind::Text(before) = self.parts.nodes[last].kind else {
+        let Some(Kind::Text(before)) = self.parts.nodes.get(last).map(|node| node.kind) else {
             return;
         };
         let value = match (before, written, &read) {
@@ -194,27 +204,29 @@ impl<'s> Builder<'s> {
                 Value::Written(Span::new(was.start, now.end))
             }
             (Value::Written(was), _, _) => {
-                let mut joined = self.source[was.range()].to_string();
-                joined.push_str(&read);
-                self.parts.read.push(joined);
-                Value::Read(self.parts.read.len() - 1)
+                let joined = [self.source_at(was), &read].concat();
+                self.value(Cow::Owned(joined), None)
             }
             (Value::Read(index), _, _) => {
-                self.parts.read[index].push_str(&read);
+                if let Some(text) = self.parts.read.get_mut(index) {
+                    text.push_str(&read);
+                }
                 Value::Read(index)
             }
         };
-        let node = &mut self.parts.nodes[last];
-        node.kind = Kind::Text(value);
-        node.span.end = whole.end;
+        if let Some(node) = self.parts.nodes.get_mut(last) {
+            node.kind = Kind::Text(value);
+            node.span.end = whole.end;
+        }
     }
 
     fn value(&mut self, read: Cow<'_, str>, written: Option<Span>) -> Value {
         match (read, written) {
             (Cow::Borrowed(_), Some(span)) => Value::Written(span),
             (read, _) => {
+                let index = self.parts.read.len();
                 self.parts.read.push(read.into_owned());
-                Value::Read(self.parts.read.len() - 1)
+                Value::Read(index)
             }
         }
     }
@@ -227,7 +239,7 @@ impl<'s> Builder<'s> {
             .scope
             .iter()
             .rev()
-            .find(|(declared, _)| &self.source[declared.range()] == prefix)
+            .find(|(declared, _)| self.source_at(*declared) == prefix)
             .map(|(_, namespace)| *namespace);
         namespaces::resolved(prefix, bound, (Namespace::Xml, Namespace::None), at)
     }
@@ -285,14 +297,15 @@ impl<'s> Builder<'s> {
 
     fn declare(&mut self, prefix: Span, written: &str, value: Span) -> Result<(), Refused> {
         let uri = attribute_value(written).map_err(|why| Refused::new(why.message, value.start))?;
-        namespaces::declaration(&self.source[prefix.range()], &uri, value.start)?;
+        namespaces::declaration(self.source_at(prefix), &uri, value.start)?;
         let unbinds = uri.is_empty();
         let uri = self.value(uri, Some(value));
+        let index = self.parts.declarations.len();
         self.parts.declarations.push(Declaration { prefix, uri });
         let namespace = if unbinds {
             Namespace::None
         } else {
-            Namespace::Declared(self.parts.declarations.len() - 1)
+            Namespace::Declared(index)
         };
         self.scope.push((prefix, namespace));
         Ok(())
@@ -303,8 +316,10 @@ impl<'s> Builder<'s> {
     fn attributes(&mut self, owner: usize, whole: Span) -> Result<(usize, usize), Refused> {
         let first = self.parts.attributes.len();
         for index in 0..self.pending.len() {
-            let (name, written) = self.pending[index];
-            let text = &self.source[name.range()];
+            let Some(&(name, written)) = self.pending.get(index) else {
+                break;
+            };
+            let text = self.source_at(name);
             let (prefix, local) = namespaces::prefixed(text);
             let namespace = if prefix.is_empty() {
                 Namespace::None
@@ -312,8 +327,9 @@ impl<'s> Builder<'s> {
                 self.resolve(prefix, whole.start)?
             };
             // The same name twice, or two prefixes for one namespace.
-            let before = self.parts.attributes[first..].iter().map(|other| Named {
-                name: &self.source[other.name.range()],
+            let given = self.parts.attributes.get(first..).unwrap_or_default();
+            let before = given.iter().map(|other| Named {
+                name: self.source_at(other.name),
                 local: other.local,
                 namespace: self.uri(other.namespace),
             });
@@ -323,16 +339,22 @@ impl<'s> Builder<'s> {
                 namespace: self.uri(namespace),
             };
             namespaces::given_once(before, this, whole.start)?;
-            let read = attribute_value(&self.source[written.range()])
+            let read = attribute_value(self.source_at(written))
                 .map_err(|why| Refused::new(why.message, written.start))?;
             let value = self.value(read, Some(written));
+            // The byte before the value, the quote that opens it.
+            let quote = written
+                .start
+                .checked_sub(1)
+                .and_then(|at| self.source.as_bytes().get(at).copied())
+                .unwrap_or(b'"');
             self.parts.attributes.push(AttributeData {
                 name,
                 local,
                 namespace,
                 value,
                 written,
-                quote: self.source.as_bytes()[written.start - 1],
+                quote,
                 owner,
             });
         }
@@ -344,10 +366,15 @@ impl<'s> Builder<'s> {
         match namespace {
             Namespace::None => None,
             Namespace::Xml => Some(super::XML_NAMESPACE),
-            Namespace::Declared(index) => Some(match self.parts.declarations[index].uri {
-                Value::Written(span) => &self.source[span.range()],
-                Value::Read(read) => self.parts.read[read].as_str(),
-            }),
+            Namespace::Declared(index) => {
+                self.parts
+                    .declarations
+                    .get(index)
+                    .map(|declaration| match declaration.uri {
+                        Value::Written(span) => self.source_at(span),
+                        Value::Read(read) => self.parts.read.get(read).map_or("", String::as_str),
+                    })
+            }
         }
     }
 
@@ -356,11 +383,14 @@ impl<'s> Builder<'s> {
             return;
         };
         let end = self.parts.nodes.len();
-        let node = &mut self.parts.nodes[open.node];
-        node.span.end = whole.end;
-        node.end = end;
-        if let Kind::Element(element) = node.kind {
-            self.parts.elements[element].close_start = whole.start;
+        if let Some(node) = self.parts.nodes.get_mut(open.node) {
+            node.span.end = whole.end;
+            node.end = end;
+            if let Kind::Element(index) = node.kind
+                && let Some(element) = self.parts.elements.get_mut(index)
+            {
+                element.close_start = whole.start;
+            }
         }
         self.scope.truncate(open.scope);
     }

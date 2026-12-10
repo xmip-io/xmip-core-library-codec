@@ -56,13 +56,15 @@ pub const MAX_LENGTH: usize = 10;
 /// byte carries more than the one bit sixty-four leaves it.
 pub fn decode(bytes: &[u8]) -> Result<(u64, usize), VarintError> {
     let mut value: u64 = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if index >= MAX_LENGTH || (index == MAX_LENGTH - 1 && *byte > 1) {
+    // Ten bytes at most: the tenth carries the one bit left, so one above 1
+    // runs past sixty-four bits or on to an eleventh.
+    for ((length, byte), shift) in (1..=MAX_LENGTH).zip(bytes).zip((0..).step_by(7)) {
+        if length == MAX_LENGTH && *byte > 1 {
             return Err(VarintError::Overlong);
         }
-        value |= u64::from(byte & 0x7f) << (7 * index);
+        value |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
-            return Ok((value, index + 1));
+            return Ok((value, length));
         }
     }
     Err(VarintError::Unterminated)
@@ -72,14 +74,14 @@ pub fn decode(bytes: &[u8]) -> Result<(u64, usize), VarintError> {
 #[must_use]
 pub fn encode(value: u64) -> Vec<u8> {
     let (bytes, length) = encoded(value);
-    bytes[..length].to_vec()
+    bytes.get(..length).unwrap_or_default().to_vec()
 }
 
 /// `value` as a varint, appended to `out`.
 #[inline]
 pub fn encode_into(out: &mut Vec<u8>, value: u64) {
     let (bytes, length) = encoded(value);
-    out.extend_from_slice(&bytes[..length]);
+    out.extend_from_slice(bytes.get(..length).unwrap_or_default());
 }
 
 /// `value` as a varint in room of its own on the stack: the bytes, the
@@ -92,17 +94,20 @@ pub fn encode_into(out: &mut Vec<u8>, value: u64) {
 #[inline]
 pub fn encoded(mut value: u64) -> ([u8; MAX_LENGTH], usize) {
     let mut bytes = [0; MAX_LENGTH];
-    let mut length = 0;
-    loop {
-        let low = u8::try_from(value & 0x7f).unwrap_or(0);
+    // Sixty-four bits end by the tenth byte.
+    let mut length = MAX_LENGTH;
+    for (written, slot) in (1..).zip(&mut bytes) {
+        let [lowest, ..] = value.to_le_bytes();
+        let low = lowest & 0x7f;
         value >>= 7;
         if value == 0 {
-            bytes[length] = low;
-            return (bytes, length + 1);
+            *slot = low;
+            length = written;
+            break;
         }
-        bytes[length] = low | 0x80;
-        length += 1;
+        *slot = low | 0x80;
     }
+    (bytes, length)
 }
 
 /// `value` zig-zagged: 0, -1, 1, -2 … to 0, 1, 2, 3 …, so a small negative
@@ -115,10 +120,15 @@ pub const fn zigzag(value: i64) -> u64 {
 /// The signed value `encoded` zig-zags: the inverse of [`zigzag`].
 #[must_use]
 pub const fn unzigzag(encoded: u64) -> i64 {
-    (encoded >> 1).cast_signed() ^ -((encoded & 1).cast_signed())
+    // The low bit is 0 or 1, so its negation never wraps.
+    (encoded >> 1).cast_signed() ^ (encoded & 1).cast_signed().wrapping_neg()
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test cuts the bytes it encoded itself; a cut past them fails the test"
+)]
 mod tests {
     use super::*;
 

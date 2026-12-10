@@ -103,7 +103,7 @@ impl Form {
     /// U+10FFFF.
     pub fn decode(self, bytes: &[u8]) -> Result<String> {
         match self {
-            Self::Utf8 => std::str::from_utf8(bytes)
+            Self::Utf8 => str::from_utf8(bytes)
                 .map(str::to_owned)
                 .map_err(|error| CodecError::new(format!("not UTF-8: {error}"))),
             Self::Utf16Le => crate::utf16::decode(bytes),
@@ -141,9 +141,11 @@ mod tests {
     fn every_form_round_trips_text_and_is_named_by_its_word() {
         for form in Form::ALL {
             for text in ["", "orders", "Jürgen", "\u{1F600}"] {
-                assert_eq!(form.decode(&form.encode(text)).expect("round"), text);
+                let back = form.decode(&form.encode(text));
+                assert_eq!(back.expect("encoded text should decode"), text);
             }
-            assert_eq!(Form::named(form.word()).expect("named"), form);
+            let named = Form::named(form.word()).expect("a form's word should name it");
+            assert_eq!(named, form);
         }
         assert_eq!(Form::default(), Form::Utf8);
         assert_eq!(Form::Utf32Be.encode("A"), [0, 0, 0, 0x41]);
@@ -152,7 +154,9 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_the_form_are_refused_never_repaired() {
-        let refused = Form::Utf8.decode(&[0xff, 0xfe]).expect_err("not UTF-8");
+        let refused = Form::Utf8
+            .decode(&[0xff, 0xfe])
+            .expect_err("bytes that are not UTF-8 should be refused");
         assert!(refused.message.contains("UTF-8"), "{refused}");
         assert!(Form::Utf16Le.decode(&[0x41]).is_err());
         assert!(Form::Utf32Le.decode(&[0x41, 0, 0]).is_err(), "not four");

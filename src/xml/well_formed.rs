@@ -151,10 +151,11 @@ mod tests {
     use super::super::tree::Document;
     use super::*;
 
-    /// How `text` is judged streamed, a few bytes at a time.
-    fn streamed(text: &str) -> Result<(), Refused> {
-        let input = std::io::BufReader::with_capacity(3, text.as_bytes());
-        well_formed(input).expect("read from memory")
+    /// How `text` is judged streamed, a few bytes at a time; `None` where
+    /// reading it from memory failed.
+    fn streamed(text: &str) -> Option<Result<(), Refused>> {
+        let input = io::BufReader::with_capacity(3, text.as_bytes());
+        well_formed(input).ok()
     }
 
     #[test]
@@ -188,7 +189,7 @@ mod tests {
         ];
         for text in texts {
             let tree = Document::parse(text).map(drop);
-            assert_eq!(streamed(text), tree, "{text}");
+            assert_eq!(streamed(text), Some(tree), "{text}");
         }
     }
 
@@ -197,11 +198,12 @@ mod tests {
         use std::fmt::Write as _;
         let mut text = String::from("<orders xmlns='urn:o'>");
         for at in 0..10_000 {
-            write!(text, "<order id='{at}'><name>Jane &amp; Co</name></order>").expect("written");
+            write!(text, "<order id='{at}'><name>Jane &amp; Co</name></order>")
+                .expect("writing to a String should not fail");
         }
         text.push_str("</orders>");
-        assert_eq!(streamed(&text), Ok(()));
+        assert_eq!(streamed(&text), Some(Ok(())));
         let broken = text.replace("</orders>", "</order>");
-        assert!(streamed(&broken).is_err());
+        assert!(streamed(&broken).is_some_and(|judged| judged.is_err()));
     }
 }

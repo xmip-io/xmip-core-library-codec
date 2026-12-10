@@ -17,15 +17,30 @@ use crate::{CodecError, Result};
 
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+/// The digits in upper case, as a `%XX` escape writes them
+/// ([`crate::percent`]).
+pub(crate) const UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
 /// `bytes` as lower-case hex pairs, two digits a byte and nothing between.
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        out.push(digit(DIGITS, byte >> 4));
+        out.push(digit(DIGITS, *byte));
     }
     out
+}
+
+/// The digit of `table` for the low four bits of `nibble`.
+pub(crate) fn digit(table: &[u8; 16], nibble: u8) -> char {
+    // Four bits are under 16, so `get` always finds the digit.
+    char::from(
+        table
+            .get(usize::from(nibble & 0x0f))
+            .copied()
+            .unwrap_or(b'0'),
+    )
 }
 
 /// The bytes `digits` spell, in either case; nothing else is a digit — no
@@ -44,9 +59,9 @@ pub fn decode(digits: &str) -> Result<Vec<u8>> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| {
-            value(pair[0])
-                .zip(value(pair[1]))
+        .map(|&[high, low]| {
+            value(high)
+                .zip(value(low))
                 .map(|(high, low)| (high << 4) | low)
                 .ok_or_else(|| CodecError::new(format!("not hex: {digits:?}")))
         })
@@ -59,6 +74,10 @@ pub fn decode(digits: &str) -> Result<Vec<u8>> {
 /// # Errors
 /// No digits, a character that is not a hex digit, or a number wider than
 /// `T`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "T's conversion error says only that the number does not fit, which the refusal says"
+)]
 pub fn number<T: TryFrom<u64>>(digits: &str) -> Result<T> {
     let refused = || CodecError::new(format!("not a hex number: {digits:?}"));
     if digits.is_empty() {
@@ -87,12 +106,12 @@ pub fn prefixed_number<T: TryFrom<u64>>(text: &str) -> Result<T> {
         .and_then(number)
 }
 
-/// The value of one hex digit.
-const fn value(digit: u8) -> Option<u8> {
+/// The value of one hex digit, in either case: `a` and `A` are ten.
+pub(crate) const fn value(digit: u8) -> Option<u8> {
     match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        b'A'..=b'F' => Some(digit - b'A' + 10),
+        b'0'..=b'9' => digit.checked_sub(b'0'),
+        b'a'..=b'f' => digit.checked_sub(b'a' - 10),
+        b'A'..=b'F' => digit.checked_sub(b'A' - 10),
         _ => None,
     }
 }
@@ -114,11 +133,12 @@ mod tests {
 
     #[test]
     fn the_rfc_4648_vectors_encode_in_lower_case_and_decode_in_either() {
+        let either = "digits in either case should decode";
         for (text, digits) in VECTORS {
             assert_eq!(encode(text.as_bytes()), digits.to_lowercase(), "{text}");
-            assert_eq!(decode(digits).expect("upper"), text.as_bytes(), "{text}");
+            assert_eq!(decode(digits).expect(either), text.as_bytes(), "{text}");
             assert_eq!(
-                decode(&digits.to_lowercase()).expect("lower"),
+                decode(&digits.to_lowercase()).expect(either),
                 text.as_bytes()
             );
         }
@@ -127,7 +147,10 @@ mod tests {
     #[test]
     fn every_byte_comes_back() {
         let every: Vec<u8> = (0..=255).collect();
-        assert_eq!(decode(&encode(&every)).expect("round"), every);
+        assert_eq!(
+            decode(&encode(&every)).expect("encoded bytes should decode"),
+            every
+        );
         assert_eq!(encode(&[0, 0x7f, 0xff]), "007fff");
     }
 
@@ -139,18 +162,16 @@ mod tests {
         assert_eq!(prefixed_number::<u8>("0X0f"), Ok(0x0f));
         assert_eq!(number::<u64>("000000000000000000001"), Ok(1));
         for bad in ["", "+f", "-1", " f", "0x1", "g"] {
-            let error = number::<u32>(bad).expect_err(bad);
+            let Err(error) = number::<u32>(bad) else {
+                panic!("{bad} should be refused");
+            };
             assert!(error.message.contains("not a hex number"), "{bad}");
         }
         for bad in ["0x+f", "0x-1", "0x", "+0x1", "7e8", "x7"] {
             assert!(prefixed_number::<u32>(bad).is_err(), "{bad}");
         }
-        assert!(
-            number::<u8>("100")
-                .expect_err("wide")
-                .message
-                .contains("too wide")
-        );
+        let wide = number::<u8>("100").expect_err("256 should be wider than a u8");
+        assert!(wide.message.contains("too wide"));
         assert!(
             number::<u64>("1ffffffffffffffff").is_err(),
             "wider than 64 bits"
@@ -159,9 +180,12 @@ mod tests {
 
     #[test]
     fn what_is_not_two_hex_digits_a_byte_is_refused_by_reason() {
-        assert!(decode("abc").expect_err("odd").message.contains("odd"));
+        let odd = decode("abc").expect_err("an odd count should be refused");
+        assert!(odd.message.contains("odd"));
         for bad in ["zz", "+f", "-1", " f", "0x", "é0"] {
-            let error = decode(bad).expect_err(bad);
+            let Err(error) = decode(bad) else {
+                panic!("{bad} should be refused");
+            };
             assert!(error.message.contains("hex"), "{bad}: {}", error.message);
         }
     }

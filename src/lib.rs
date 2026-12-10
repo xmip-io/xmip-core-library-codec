@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// A Party's bytes and text are read here: every offset, length and index is
+// checked and refused when it does not fit, never wrapped or a panic.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Encoding primitives every layer shares: how a format's characters and
 //! bytes are written and read back, never what they mean.
@@ -12,8 +15,8 @@
 //! Characters: [`char_reader`] is the character reader every lexer walks
 //! its text with; [`toml`] quotes and reads TOML basic strings; [`xml`] is
 //! the estate's one XML reader — in memory, streamed, as a tree and as a
-//! protocol's flat scan — and escapes its character data; [`percent`] writes and reads
-//! RFC 3986's percent-encoding; [`mime`] reads a header's
+//! protocol's flat scan — and escapes its character data; [`percent`]
+//! writes and reads RFC 3986's percent-encoding; [`mime`] reads a header's
 //! media type and parameters and writes and reads a multipart body;
 //! [`place`] is where a byte of text is, by line and column, whether the
 //! text is held or read again a piece at a time.
@@ -28,12 +31,12 @@
 //! [`utf16`] is text as the Windows protocols write it; [`wide`] is text
 //! as the Windows API takes it, ended by a NUL; [`version`] is what a
 //! Windows executable says it is, and [`resource`] the resource file a
-//! linker takes that and its icon in; [`crc`] is the one
-//! parameterised CRC with each protocol's as a named constant; [`digest`]
-//! is SHA-256 and SHA-512, their HMAC and PBKDF2, the estate's one;
-//! [`sha1`] is the digest a few protocols still name; [`pem`] is RFC 7468's armor, read
-//! and written; [`constant_time`] compares a
-//! secret without saying where it differs.
+//! linker takes that and its icon in; [`crc`] is the one parameterized CRC
+//! with each protocol's as a named constant; [`digest`] is SHA-256 and
+//! SHA-512, their HMAC and PBKDF2, the estate's one; [`sha1`] is the
+//! digest a few protocols still name; [`pem`] is RFC 7468's armor, read and
+//! written; [`constant_time`] compares a secret without saying where it
+//! differs.
 //!
 //! Structure: [`depth`] is the one cap on how deep a recursive reader goes
 //! before the bytes it is given are refused as hostile.

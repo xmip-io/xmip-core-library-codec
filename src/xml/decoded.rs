@@ -35,11 +35,11 @@ pub fn decoded(bytes: &[u8]) -> Result<Cow<'_, str>, Malformed> {
         _ => (declared(bytes)?, 0),
     };
     if encoding == UTF_8 {
-        return std::str::from_utf8(bytes)
+        return str::from_utf8(bytes)
             .map(Cow::Borrowed)
             .map_err(|wrong| Malformed::new("not UTF-8", wrong.valid_up_to()));
     }
-    let body = &bytes[mark..];
+    let body = bytes.get(mark..).unwrap_or_default();
     encoding
         .decode(body)
         .ok_or_else(|| Malformed::new("bytes that are not the encoding the document says", mark))
@@ -51,15 +51,16 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
     if !bytes.starts_with(b"<?xml") {
         return Ok(UTF_8);
     }
-    let head = &bytes[..bytes.len().min(256)];
+    let head = bytes.get(..256).unwrap_or(bytes);
     let Some(close) = head.windows(2).position(|pair| pair == b"?>") else {
         return Ok(UTF_8);
     };
-    let declaration = &head[..close];
+    let declaration = head.get(..close).unwrap_or_default();
     let Some(at) = declaration.windows(8).position(|word| word == b"encoding") else {
         return Ok(UTF_8);
     };
-    let rest = declaration[at + 8..].trim_ascii_start();
+    let named = declaration.get(at..).unwrap_or_default();
+    let rest = named.trim_prefix(b"encoding").trim_ascii_start();
     let Some(rest) = rest.strip_prefix(b"=") else {
         return Ok(UTF_8);
     };
@@ -74,7 +75,7 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
         .split(|byte| *byte == quote)
         .next()
         .unwrap_or_default();
-    std::str::from_utf8(label)
+    str::from_utf8(label)
         .ok()
         .and_then(Charset::named)
         .ok_or_else(|| Malformed::new("an encoding this reader does not know", at))
@@ -83,6 +84,8 @@ fn declared(bytes: &[u8]) -> Result<Charset, Malformed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DECODED: &str = "bytes in their declared encoding should decode";
 
     fn utf16(text: &str, big: bool, mark: bool) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -104,12 +107,12 @@ mod tests {
     fn the_declared_encoding_or_the_mark_is_what_the_bytes_are_read_as() {
         let latin = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf\xe9</a>";
         assert_eq!(
-            decoded(latin).expect("decoded"),
+            decoded(latin).expect(DECODED),
             "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf\u{e9}</a>"
         );
         let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>\u{e9}</a>";
         for (big, mark) in [(false, true), (true, true), (false, false), (true, false)] {
-            assert_eq!(decoded(&utf16(text, big, mark)).expect("decoded"), text);
+            assert_eq!(decoded(&utf16(text, big, mark)).expect(DECODED), text);
         }
         let plain = "\u{feff}<a>\u{e9}</a>";
         assert!(matches!(decoded(plain.as_bytes()), Ok(Cow::Borrowed(read)) if read == plain));
@@ -118,7 +121,7 @@ mod tests {
     #[test]
     fn bytes_wrong_for_their_encoding_are_refused_never_replaced() {
         assert_eq!(
-            decoded(b"<a>\xff</a>").expect_err("refused"),
+            decoded(b"<a>\xff</a>").expect_err("a byte not UTF-8 should be refused"),
             Malformed::new("not UTF-8", 3)
         );
         let mut broken = utf16("<a>", false, true);
@@ -126,7 +129,9 @@ mod tests {
         assert!(decoded(&broken).is_err());
         let unknown = decoded(b"<?xml version=\"1.0\" encoding=\"x-klingon\"?><a/>");
         assert_eq!(
-            unknown.expect_err("refused").reason,
+            unknown
+                .expect_err("an unknown encoding should be refused")
+                .reason,
             "an encoding this reader does not know"
         );
     }
