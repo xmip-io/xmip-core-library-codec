@@ -299,7 +299,8 @@ pub(crate) fn content<'c>(cut: &'c Cut<'_>) -> &'c str {
     match cut {
         Cut::Start(start) | Cut::Empty(start) => start,
         Cut::End(end) => end,
-        Cut::Text(text) | Cut::Comment(text) | Cut::DocType(text) => text,
+        Cut::Text(text) | Cut::DocType(text) => text,
+        Cut::Comment(comment) => comment,
         Cut::CData(data) => data,
         Cut::Decl(declaration) => declaration,
         Cut::PI(instruction) => instruction,
@@ -313,7 +314,8 @@ pub(crate) fn content<'c>(cut: &'c Cut<'_>) -> &'c str {
 #[inline]
 pub(crate) fn kept<'b>(cut: Cut<'b>, held: &'b mut String) -> &'b str {
     let lent = match cut {
-        Cut::Text(text) | Cut::Comment(text) | Cut::DocType(text) => text.into_inner(),
+        Cut::Text(text) | Cut::DocType(text) => text.into_inner(),
+        Cut::Comment(comment) => comment.into_inner(),
         Cut::CData(data) => data.into_inner(),
         Cut::PI(instruction) => instruction.into_inner(),
         Cut::GeneralRef(reference) => reference.into_inner(),

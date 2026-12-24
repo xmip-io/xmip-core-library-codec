@@ -64,6 +64,7 @@ pub(crate) fn refused(error: &quick_xml::Error, at: usize) -> Malformed {
 /// stops at its ceiling.
 pub(crate) fn attribute_refused(refused: &AttrError, at: usize) -> Malformed {
     let (reason, offset) = match *refused {
+        AttrError::ExpectedName(offset) => ("expected an attribute name", offset),
         AttrError::ExpectedEq(offset) => ("expected = after the attribute name", offset),
         AttrError::ExpectedValue(offset) | AttrError::UnquotedValue(offset) => {
             ("expected a quoted attribute value", offset)

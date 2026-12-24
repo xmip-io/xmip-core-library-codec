@@ -16,7 +16,7 @@ getrandom = "0.4"
 # XML cut into pieces: the one XML backend the estate links, read through
 # `xml` and named by no crate above it (test/ThirdParty.Test.ps1). No
 # default features: UTF-8 only, no serde, no encoding tables.
-quick-xml = { version = "0.42", default-features = false }
+quick-xml = { version = "0.43", default-features = false }
 # A document in another encoding — its byte order mark, or the encoding its
 # XML declaration names, ISO-8859-1, Windows-1252, UTF-16 — decoded at the
 # reader's edge (`xml::decoded`), strictly: bytes wrong for the encoding are
