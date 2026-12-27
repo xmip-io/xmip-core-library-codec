@@ -11,6 +11,10 @@
 
 use crate::varint;
 
+/// What stands where a count is too large for four bytes: no count a reader
+/// takes ([`ByteWriter::how_many`]).
+pub const UNSAID: u32 = u32::MAX;
+
 /// Appending a message's fields to the bytes written so far.
 pub trait ByteWriter {
     /// One byte.
@@ -44,6 +48,15 @@ pub trait ByteWriter {
     /// `value`, big-endian.
     fn u32_be(&mut self, value: u32) -> &mut Self {
         self.bytes(&value.to_be_bytes())
+    }
+
+    /// How many of something follow, `length`, four bytes big-endian: the
+    /// one writer of such a count, read back by
+    /// [`crate::cursor::Cursor::how_many`]. One of `u32::MAX` or more cannot be
+    /// said, so [`UNSAID`] is written, which that reader refuses: a count
+    /// that was capped is never read back as true (open problem 534).
+    fn how_many(&mut self, length: usize) -> &mut Self {
+        self.u32_be(u32::try_from(length).unwrap_or(UNSAID))
     }
 
     /// `value`, little-endian.

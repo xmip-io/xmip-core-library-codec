@@ -105,15 +105,14 @@ impl<T: Form> Form for Vec<T> {
     }
 
     fn write(&self, out: &mut Vec<u8>) {
-        out.u32_be(u32::try_from(self.len()).unwrap_or(u32::MAX));
+        out.how_many(self.len());
         for item in self {
             item.write(out);
         }
     }
 
     fn read(cursor: &mut Cursor<'_>) -> Result<Self> {
-        let count = cursor.u32_be()?;
-        (0..count).map(|_| T::read(cursor)).collect()
+        (0..cursor.how_many()?).map(|_| T::read(cursor)).collect()
     }
 }
 

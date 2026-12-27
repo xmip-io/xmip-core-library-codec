@@ -139,6 +139,20 @@ impl<'a> Cursor<'a> {
         Ok(*array)
     }
 
+    /// How many of something follow, as [`crate::writer::ByteWriter::how_many`]
+    /// wrote it.
+    ///
+    /// # Errors
+    /// Fewer than four bytes remain, or the count was too large to say.
+    pub fn how_many(&mut self) -> Result<u32> {
+        match self.u32_be()? {
+            crate::writer::UNSAID => Err(CodecError::new(
+                "a count too large for four bytes, which nothing written says",
+            )),
+            count => Ok(count),
+        }
+    }
+
     /// The next byte.
     ///
     /// # Errors
@@ -220,6 +234,23 @@ mod tests {
         assert_eq!(cursor.take(2).expect(fits), &[4, 5]);
         assert!(cursor.is_empty());
         assert_eq!(cursor.peek(), None);
+    }
+
+    #[test]
+    fn a_count_reads_back_and_one_too_large_to_say_is_refused() {
+        use crate::writer::ByteWriter as _;
+        let largest = u32::MAX as usize - 1;
+        for length in [0, 7, largest] {
+            let mut out = Vec::new();
+            out.how_many(length);
+            let read = Cursor::new(&out).how_many().expect("a count said");
+            assert_eq!(usize::try_from(read), Ok(length));
+        }
+        for length in [largest + 1, largest + 2, usize::MAX] {
+            let mut out = Vec::new();
+            out.how_many(length);
+            assert!(Cursor::new(&out).how_many().is_err(), "{length}");
+        }
     }
 
     #[test]
