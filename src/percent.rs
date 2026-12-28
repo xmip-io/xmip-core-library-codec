@@ -46,6 +46,15 @@ pub fn encode(text: &str, keep_slash: bool) -> String {
     encode_keeping(text, |byte| unreserved(byte, keep_slash))
 }
 
+/// Whether a segment of `path` is `.` or `..`, which a reader removes with
+/// the segment before it (RFC 3986 section 5.2.4), so the path names another
+/// resource than it says. [`encode`] keeps both: a `.` is unreserved, and
+/// written `%2E` it is still read as one (section 6.2.2.2).
+#[must_use]
+pub fn climbs(path: &str) -> bool {
+    path.split('/').any(|segment| matches!(segment, "." | ".."))
+}
+
 /// Whether `byte` is in RFC 3986's unreserved set, or a `/` kept.
 const fn unreserved(byte: u8, keep_slash: bool) -> bool {
     byte.is_ascii_alphanumeric()
@@ -223,6 +232,16 @@ mod tests {
         assert_eq!(decode("%zz%4"), "%zz%4");
         assert_eq!(decode("%+f"), "%+f", "a sign is not a hex digit");
         assert_eq!(decode("a+b"), "a+b", "a plus is the form's, not the URI's");
+    }
+
+    #[test]
+    fn a_dot_segment_climbs_and_a_name_with_dots_does_not() {
+        for path in ["..", ".", "a/../b", "/a/.", "../a"] {
+            assert!(climbs(path), "{path}");
+        }
+        for path in ["", "a..b/c.edi", "...", "a//b", ".hidden"] {
+            assert!(!climbs(path), "{path}");
+        }
     }
 
     #[test]

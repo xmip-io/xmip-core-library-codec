@@ -28,6 +28,10 @@ encoding_rs = "0.8"
 sha2 = { version = "0.11", features = ["zeroize"] }
 # An HMAC key's pads, wiped once hashed (`digest`).
 zeroize = "1"
+# AES-128-CMAC (`cmac`), for SMB 3's signatures and LoRaWAN's MIC: the aes
+# the estate's SSH and Kerberos take, constant-time, pure Rust.
+aes = "0.9"
+cmac = "0.8"
 
 [lints]
 workspace = true

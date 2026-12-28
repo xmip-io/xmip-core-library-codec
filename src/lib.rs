@@ -33,9 +33,9 @@
 //! Windows executable says it is, and [`resource`] the resource file a
 //! linker takes that and its icon in; [`crc`] is the one parameterized CRC
 //! with each protocol's as a named constant; [`digest`] is SHA-256 and
-//! SHA-512, their HMAC and PBKDF2, the estate's one; [`sha1`] is the
-//! digest a few protocols still name; [`pem`] is RFC 7468's armor, read and
-//! written; [`constant_time`] compares a secret without saying where it
+//! SHA-512, their HMAC and PBKDF2, and [`cmac`] AES-128-CMAC, the estate's
+//! one of each; [`sha1`] is the digest a few protocols still name; [`pem`]
+//! is RFC 7468's armor, read and written; [`constant_time`] compares a secret without saying where it
 //! differs.
 //!
 //! Structure: [`depth`] is the one cap on how deep a recursive reader goes
@@ -54,6 +54,7 @@ pub mod ceiling;
 pub mod char_reader;
 pub mod charset;
 pub mod civil;
+pub mod cmac;
 pub mod constant_time;
 pub mod crc;
 pub mod cursor;
