@@ -5,6 +5,7 @@
 //! document checked as it streams holds too (`xml::well_formed`).
 
 use std::borrow::Cow;
+use std::mem;
 
 use super::{
     AttributeData, Declaration, Document, ElementData, Kind, Namespace, NodeData, Options, Refused,
@@ -43,8 +44,9 @@ struct Builder<'s> {
     /// The bindings in scope: a prefix, empty for the default namespace,
     /// and what it is bound to.
     scope: Vec<(Span, Namespace)>,
-    /// A start tag's attributes, held until its namespaces are known.
-    pending: Vec<(Span, Span)>,
+    /// A start tag's attributes as written, held until its namespaces are
+    /// known.
+    pending: Vec<AttributeData>,
 }
 
 pub(super) fn build<'a>(source: Cow<'a, str>, options: &Options) -> Result<Document<'a>, Refused> {
@@ -262,7 +264,15 @@ impl<'s> Builder<'s> {
                 }
                 None => {
                     let name = self.span(written.name);
-                    self.pending.push((name, value));
+                    self.pending.push(AttributeData {
+                        name,
+                        local: 0,
+                        namespace: Namespace::None,
+                        value: Value::Written(value),
+                        written: value,
+                        quote: b'"',
+                        owner: self.parts.nodes.len(),
+                    });
                 }
             }
         }
@@ -270,7 +280,7 @@ impl<'s> Builder<'s> {
         let (prefix, local) = namespaces::prefixed(name);
         let namespace = self.resolve(prefix, whole.start)?;
         let index = self.parts.nodes.len();
-        let attributes = self.attributes(index, whole)?;
+        let attributes = self.attributes(whole)?;
         let element = self.parts.elements.len();
         self.parts.elements.push(ElementData {
             name: self.span(name),
@@ -311,53 +321,39 @@ impl<'s> Builder<'s> {
         Ok(())
     }
 
-    /// The pending attributes of the element at `owner`, their namespaces
-    /// resolved and their values read; where they lie among all.
-    fn attributes(&mut self, owner: usize, whole: Span) -> Result<(usize, usize), Refused> {
+    /// The pending attributes, their namespaces resolved, each held to be
+    /// given once and their values read; where they lie among all.
+    fn attributes(&mut self, whole: Span) -> Result<(usize, usize), Refused> {
         let first = self.parts.attributes.len();
-        for index in 0..self.pending.len() {
-            let Some(&(name, written)) = self.pending.get(index) else {
-                break;
-            };
-            let text = self.source_at(name);
-            let (prefix, local) = namespaces::prefixed(text);
-            let namespace = if prefix.is_empty() {
-                Namespace::None
-            } else {
-                self.resolve(prefix, whole.start)?
-            };
-            // The same name twice, or two prefixes for one namespace.
-            let given = self.parts.attributes.get(first..).unwrap_or_default();
-            let before = given.iter().map(|other| Named {
-                name: self.source_at(other.name),
-                local: other.local,
-                namespace: self.uri(other.namespace),
-            });
-            let this = Named {
-                name: text,
-                local,
-                namespace: self.uri(namespace),
-            };
-            namespaces::given_once(before, this, whole.start)?;
+        let mut pending = mem::take(&mut self.pending);
+        for attribute in &mut pending {
+            let (prefix, local) = namespaces::prefixed(self.source_at(attribute.name));
+            attribute.local = local;
+            if !prefix.is_empty() {
+                attribute.namespace = self.resolve(prefix, whole.start)?;
+            }
+        }
+        let given = pending.iter().map(|attribute| Named {
+            name: self.source_at(attribute.name),
+            local: attribute.local,
+            namespace: self.uri(attribute.namespace),
+        });
+        namespaces::given_once(given, whole.start)?;
+        for mut attribute in pending.iter().copied() {
+            let written = attribute.written;
             let read = attribute_value(self.source_at(written))
                 .map_err(|why| Refused::new(why.message, written.start))?;
-            let value = self.value(read, Some(written));
+            attribute.value = self.value(read, Some(written));
             // The byte before the value, the quote that opens it.
-            let quote = written
+            attribute.quote = written
                 .start
                 .checked_sub(1)
                 .and_then(|at| self.source.as_bytes().get(at).copied())
                 .unwrap_or(b'"');
-            self.parts.attributes.push(AttributeData {
-                name,
-                local,
-                namespace,
-                value,
-                written,
-                quote,
-                owner,
-            });
+            self.parts.attributes.push(attribute);
         }
+        // Its room is the next start tag's.
+        self.pending = pending;
         Ok((first, self.parts.attributes.len()))
     }
 

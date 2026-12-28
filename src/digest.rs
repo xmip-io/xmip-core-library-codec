@@ -3,15 +3,17 @@
 //! verifier, an SSH packet's integrity, a certificate's fingerprint and
 //! key identifier.
 //!
-//! One implementation from one backend: SHA-256 from `sha2` and its HMAC
-//! from `hmac`, pure Rust, `sha2` on the processor's SHA extensions where
-//! it has them. Until 2026-11-13 twelve crates took `sha2` themselves,
-//! seven `hmac`, the secret store derived PBKDF2 by hand and
+//! One implementation from one backend: SHA-256 from `sha2`, pure Rust, on
+//! the processor's SHA extensions where it has them, and its HMAC by RFC
+//! 2104's construction over it. A key's pads are wiped once hashed, and
+//! `sha2` wipes what it holds as it is dropped, so an HMAC leaves nothing
+//! of its key in memory. Until 2026-11-13 twelve crates took `sha2`
+//! themselves, seven `hmac`, the secret store derived PBKDF2 by hand and
 //! provisioning and the TLS library hashed through aws-lc-rs.
 //!
 //! SHA-1 is [`crate::sha1`], the estate's own; its HMAC and PBKDF2 are
 //! here for the one protocol that still names them, Kerberos's
-//! `aes256-cts-hmac-sha1-96` (RFC 3962), built on it by RFC 2104's
+//! `aes256-cts-hmac-sha1-96` (RFC 3962), built on it by the same
 //! construction ([`hmac_by`]), which `NTLMv2`'s HMAC-MD5 takes too.
 //!
 //! SHA-512, its HMAC and PBKDF2 are here for SCRAM-SHA-512, which Kafka
@@ -20,8 +22,8 @@
 //! a protocol names the hash at run time, as a SCRAM mechanism's name and a
 //! secret store's verifier do (2026-12-04).
 
-use hmac::{Hmac, KeyInit, Mac};
 use sha2::Digest;
+use zeroize::Zeroizing;
 
 /// A SHA-256 digest, and an HMAC-SHA256 tag, is thirty-two bytes.
 pub const SHA256_LENGTH: usize = 32;
@@ -31,6 +33,13 @@ pub const SHA512_LENGTH: usize = 64;
 
 /// The block HMAC pads its key to for SHA-1 and SHA-256 alike.
 const BLOCK: usize = 64;
+
+/// The block HMAC pads its key to for SHA-512.
+const BLOCK_512: usize = 128;
+
+/// What HMAC's inner and outer pads are made of (RFC 2104 section 2).
+const INNER: u8 = 0x36;
+const OUTER: u8 = 0x5c;
 
 /// The SHA-256 digest of `message`.
 #[must_use]
@@ -95,40 +104,70 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; SHA256_LENGTH] {
 /// string to sign built up — then finished as a tag or checked against
 /// one in constant time.
 #[derive(Clone)]
-pub struct HmacSha256(Hmac<sha2::Sha256>);
+pub struct HmacSha256(Keyed<sha2::Sha256>);
 
 impl HmacSha256 {
     /// Keyed by `key`, of any length, over nothing yet.
-    ///
-    /// # Panics
-    ///
-    /// Never: HMAC takes a key of any length (RFC 2104 section 3).
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "HMAC takes a key of any length (RFC 2104 section 3)"
-    )]
     pub fn new(key: &[u8]) -> Self {
-        Self(Hmac::new_from_slice(key).expect("HMAC should take a key of any length"))
+        Self(if key.len() > BLOCK {
+            Keyed::new::<BLOCK>(Zeroizing::new(sha256(key)).as_slice())
+        } else {
+            Keyed::new::<BLOCK>(key)
+        })
     }
 
     /// `bytes` taken in after what came before.
     pub fn update(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
+        self.0.inner.update(bytes);
     }
 
     /// The tag over everything taken in.
     #[must_use]
     pub fn finish(self) -> [u8; SHA256_LENGTH] {
-        self.0.finalize().into_bytes().into()
+        self.0.finish().into()
     }
 
     /// Whether `tag` is the tag over everything taken in, compared in time
     /// that never depends on where the two differ.
     #[must_use]
     pub fn verify(self, tag: &[u8]) -> bool {
-        self.0.verify_slice(tag).is_ok()
+        crate::constant_time::equal(&self.finish(), tag)
     }
+}
+
+/// An HMAC over the digest `D`: `D` begun with the key's inner pad, which
+/// the message is taken into, and `D` begun with its outer one, which the
+/// inner digest is.
+#[derive(Clone)]
+struct Keyed<D> {
+    inner: D,
+    outer: D,
+}
+
+impl<D: Digest> Keyed<D> {
+    /// Keyed by `key`, no longer than `N`, the block of `D`.
+    fn new<const N: usize>(key: &[u8]) -> Self {
+        Self {
+            inner: D::new_with_prefix(pad::<N>(key, INNER).as_slice()),
+            outer: D::new_with_prefix(pad::<N>(key, OUTER).as_slice()),
+        }
+    }
+
+    /// The tag over everything taken in.
+    fn finish(self) -> sha2::digest::Output<D> {
+        self.outer.chain_update(self.inner.finalize()).finalize()
+    }
+}
+
+/// `key` zero-padded to a block, each byte with `with`: wiped as it is
+/// dropped, since the key is read back out of it.
+fn pad<const N: usize>(key: &[u8], with: u8) -> Zeroizing<[u8; N]> {
+    let mut block = Zeroizing::new([with; N]);
+    for (at, byte) in block.iter_mut().zip(key) {
+        *at ^= *byte;
+    }
+    block
 }
 
 impl core::fmt::Debug for HmacSha256 {
@@ -155,23 +194,16 @@ pub fn hmac_by<const N: usize>(
     // A key longer than the block is its digest; either is zero-padded.
     let hashed;
     let key = if key.len() > BLOCK {
-        hashed = hash(key);
+        hashed = Zeroizing::new(hash(key));
         hashed.as_slice()
     } else {
         key
     };
-    let mut padded = [0u8; BLOCK];
-    for (pad, byte) in padded.iter_mut().zip(key) {
-        *pad = *byte;
-    }
-    let keyed = |pad: u8, then: &[u8]| {
-        let mut block = padded;
-        for byte in &mut block {
-            *byte ^= pad;
-        }
-        hash(&[block.as_slice(), then].concat())
+    let keyed = |with: u8, then: &[u8]| {
+        let block = pad::<BLOCK>(key, with);
+        hash(&Zeroizing::new([block.as_slice(), then].concat()))
     };
-    keyed(0x5c, &keyed(0x36, message))
+    keyed(OUTER, &keyed(INNER, message))
 }
 
 /// PBKDF2-HMAC-SHA256 of `password` with `salt`, `iterations` rounds,
@@ -203,17 +235,11 @@ pub fn sha512(message: &[u8]) -> [u8; SHA512_LENGTH] {
 }
 
 /// HMAC-SHA512 of `message` under `key`.
-///
-/// # Panics
-///
-/// Never: HMAC takes a key of any length (RFC 2104 section 3).
 #[must_use]
 pub fn hmac_sha512(key: &[u8], message: &[u8]) -> [u8; SHA512_LENGTH] {
-    keyed_sha512(key)
-        .chain_update(message)
-        .finalize()
-        .into_bytes()
-        .into()
+    let mut mac = keyed_sha512(key);
+    mac.inner.update(message);
+    mac.finish().into()
 }
 
 /// PBKDF2-HMAC-SHA512 of `password` with `salt`, `iterations` rounds,
@@ -222,12 +248,9 @@ pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, out: &m
     let keyed = keyed_sha512(password);
     pbkdf2(
         |data| {
-            keyed
-                .clone()
-                .chain_update(data)
-                .finalize()
-                .into_bytes()
-                .into()
+            let mut mac = keyed.clone();
+            mac.inner.update(data);
+            mac.finish().into()
         },
         salt,
         iterations,
@@ -236,16 +259,12 @@ pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, out: &m
 }
 
 /// An HMAC-SHA512 keyed by `key`, over nothing yet.
-///
-/// # Panics
-///
-/// Never: HMAC takes a key of any length (RFC 2104 section 3).
-#[expect(
-    clippy::expect_used,
-    reason = "HMAC takes a key of any length (RFC 2104 section 3)"
-)]
-fn keyed_sha512(key: &[u8]) -> Hmac<sha2::Sha512> {
-    Hmac::new_from_slice(key).expect("HMAC should take a key of any length")
+fn keyed_sha512(key: &[u8]) -> Keyed<sha2::Sha512> {
+    if key.len() > BLOCK_512 {
+        Keyed::new::<BLOCK_512>(Zeroizing::new(sha512(key)).as_slice())
+    } else {
+        Keyed::new::<BLOCK_512>(key)
+    }
 }
 
 /// One of the SHA family, picked where a protocol names the hash at run
@@ -413,6 +432,33 @@ mod tests {
             hex::encode(&hmac_sha1(&[0xaa; 80], long)),
             "aa4ae5e15272d00e95705637ce8a3b55ed402112"
         );
+    }
+
+    /// Holds where what a value of `T` kept is wiped as it is dropped.
+    const fn wiped<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+
+    #[test]
+    fn an_hmac_s_pads_and_what_it_holds_of_its_key_are_wiped() {
+        let block = pad::<BLOCK>(b"Jefe", INNER);
+        wiped(&block);
+        let unpadded: Vec<u8> = block.iter().map(|byte| byte ^ INNER).collect();
+        assert_eq!(unpadded.split_at(4), (&b"Jefe"[..], &[0; BLOCK - 4][..]));
+        let mac = HmacSha256::new(b"Jefe");
+        wiped(&mac.0.inner);
+        wiped(&mac.0.outer);
+        wiped(&keyed_sha512(b"Jefe").inner);
+    }
+
+    #[test]
+    fn a_key_of_a_block_is_taken_as_it_is_and_a_longer_one_is_its_digest() {
+        for length in [BLOCK, BLOCK + 1] {
+            let key = vec![0xaa; length];
+            let by_one_hash = hmac_by(sha256, &key, b"message");
+            assert_eq!(hmac_sha256(&key, b"message"), by_one_hash, "{length}");
+        }
+        let long = [0xaa; BLOCK_512 + 1];
+        let digested = hmac_sha512(&sha512(&long), b"message");
+        assert_eq!(hmac_sha512(&long, b"message"), digested);
     }
 
     #[test]

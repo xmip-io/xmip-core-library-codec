@@ -8,12 +8,15 @@
 //! another is part of the outer one's content; comments, CDATA sections and
 //! processing instructions are read as what they are, never as markup. It
 //! reads a fragment as readily as a document, over the backend every XML
-//! reading goes through, and stops where the text stops being XML. A
-//! document that needs a tree reads one ([`tree`](super::tree)).
+//! reading goes through. Text that stops being XML — broken, or cut short
+//! with an element still open — is refused where the scan meets that, so
+//! what was found before it is never read as all there is. A document that
+//! needs a tree reads one ([`tree`](super::tree)).
 
 use quick_xml::events::Event as Cut;
 
 use super::event::{self, Tag};
+use super::malformed::{self, Malformed};
 use crate::Result;
 
 /// One element the scan found: its start tag and what lies between it and
@@ -53,9 +56,11 @@ impl<'a> Element<'a> {
     ///
     /// # Errors
     ///
-    /// The value holds an entity XML does not define.
+    /// An attribute before it is not one, or the value holds an entity XML
+    /// does not define.
     pub fn attribute(&self, name: &str) -> Result<Option<String>> {
-        for written in self.tag.attributes().map_while(std::result::Result::ok) {
+        for written in self.tag.attributes() {
+            let written = written?;
             let local = written.name.rsplit(':').next();
             if written.name == name || local == Some(name) {
                 return super::unescape(written.value).map(Some);
@@ -67,16 +72,19 @@ impl<'a> Element<'a> {
 
 /// Every element in `xml` whose local name is `name`, in document order;
 /// one found inside another of the same name is part of the outer one's
-/// content. The scan ends at an element that is never closed, and where
-/// the text stops being XML.
+/// content. Where the text stops being XML, or ends with an element still
+/// open, the last item is the refusal that says so.
 #[must_use]
 pub fn elements<'a, 'n>(xml: &'a str, name: &'n str) -> Elements<'a, 'n> {
     let mut cut = event::configured(xml.as_bytes());
-    cut.config_mut().check_end_names = false;
+    // A fragment's end tags are its own: one that closes nothing is refused.
+    cut.config_mut().allow_unmatched_ends = false;
     Elements {
         text: xml,
         cut,
         name,
+        open: 0,
+        ended: false,
     }
 }
 
@@ -88,6 +96,62 @@ pub struct Elements<'a, 'n> {
     text: &'a str,
     cut: quick_xml::Reader<&'a [u8]>,
     name: &'n str,
+    /// How many elements are open where the scan stands.
+    open: usize,
+    /// The scan met the text's end or gave a refusal: it gives nothing more.
+    ended: bool,
+}
+
+impl<'a> Elements<'a, '_> {
+    /// The next piece, the elements open counted; `None` where the text
+    /// ends with none open.
+    fn cut(&mut self) -> Result<Option<Cut<'a>>> {
+        let piece = self
+            .cut
+            .read_event()
+            .map_err(|error| malformed::refused(&error, event::index(self.cut.error_position())))?;
+        match piece {
+            Cut::Start(_) => self.open = self.open.saturating_add(1),
+            Cut::End(_) => self.open = self.open.saturating_sub(1),
+            Cut::Eof if self.open > 0 => {
+                return Err(Malformed::new("the element is never closed", self.text.len()).into());
+            }
+            Cut::Eof => return Ok(None),
+            _ => {}
+        }
+        Ok(Some(piece))
+    }
+
+    /// The next element of the name looked for, read to its end tag.
+    fn found(&mut self) -> Result<Option<Element<'a>>> {
+        loop {
+            let at = event::index(self.cut.buffer_position());
+            let outside = self.open;
+            let (start, empty) = match self.cut()? {
+                None => return Ok(None),
+                Some(Cut::Start(start)) => (start, false),
+                Some(Cut::Empty(start)) => (start, true),
+                Some(_) => continue,
+            };
+            if local(start.name().0) != self.name {
+                continue;
+            }
+            let tag = Tag::new(
+                event::lent(self.text, &start),
+                start.name().0.len(),
+                empty,
+                at,
+            );
+            let opened = event::index(self.cut.buffer_position());
+            let mut closed = opened;
+            while self.open > outside {
+                closed = event::index(self.cut.buffer_position());
+                self.cut()?;
+            }
+            let content = self.text.get(opened..closed).unwrap_or_default();
+            return Ok(Some(Element { tag, content }));
+        }
+    }
 }
 
 /// The name looked for, not the text scanned.
@@ -100,51 +164,15 @@ impl core::fmt::Debug for Elements<'_, '_> {
 }
 
 impl<'a> Iterator for Elements<'a, '_> {
-    type Item = Element<'a>;
+    type Item = Result<Element<'a>>;
 
-    fn next(&mut self) -> Option<Element<'a>> {
-        loop {
-            let at = event::index(self.cut.buffer_position());
-            let (start, empty) = match self.cut.read_event().ok()? {
-                Cut::Start(start) => (start, false),
-                Cut::Empty(start) => (start, true),
-                Cut::Eof => return None,
-                _ => continue,
-            };
-            if local(start.name().0) != self.name {
-                continue;
-            }
-            let tag = Tag::new(
-                event::lent(self.text, &start),
-                start.name().0.len(),
-                empty,
-                at,
-            );
-            if empty {
-                return Some(Element { tag, content: "" });
-            }
-            let opened = event::index(self.cut.buffer_position());
-            // How many of the same name are open inside it: each a tag read,
-            // so the count never reaches its ceiling.
-            let mut depth = 0usize;
-            loop {
-                let before = event::index(self.cut.buffer_position());
-                match self.cut.read_event().ok()? {
-                    Cut::Start(nested) if local(nested.name().0) == self.name => {
-                        depth = depth.saturating_add(1);
-                    }
-                    Cut::End(closing) if local(closing.name().0) == self.name => {
-                        let Some(open) = depth.checked_sub(1) else {
-                            let content = self.text.get(opened..before).unwrap_or_default();
-                            return Some(Element { tag, content });
-                        };
-                        depth = open;
-                    }
-                    Cut::Eof => return None,
-                    _ => {}
-                }
-            }
+    fn next(&mut self) -> Option<Result<Element<'a>>> {
+        if self.ended {
+            return None;
         }
+        let found = self.found().transpose();
+        self.ended = !matches!(found, Some(Ok(_)));
+        found
     }
 }
 
@@ -153,27 +181,33 @@ fn local(name: &str) -> &str {
 }
 
 /// The content of the first element whose local name is `name`, escaped.
-#[must_use]
-pub fn content<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    elements(xml, name).next().map(|element| element.content)
+///
+/// # Errors
+///
+/// The text stops being XML before one is found.
+pub fn content<'a>(xml: &'a str, name: &str) -> Result<Option<&'a str>> {
+    let first = elements(xml, name).next().transpose()?;
+    Ok(first.map(|element| element.content))
 }
 
 /// The text of the first element whose local name is `name`.
 ///
 /// # Errors
 ///
-/// Its text holds an entity XML does not define.
+/// Its text holds an entity XML does not define, or the text scanned stops
+/// being XML before one is found.
 pub fn text(xml: &str, name: &str) -> Result<Option<String>> {
-    elements(xml, name).next().map(|e| e.text()).transpose()
+    elements(xml, name).next().map(|e| e?.text()).transpose()
 }
 
 /// The text of every element whose local name is `name`, in order.
 ///
 /// # Errors
 ///
-/// A text holds an entity XML does not define.
+/// A text holds an entity XML does not define, or the text scanned is not
+/// XML to its end.
 pub fn texts(xml: &str, name: &str) -> Result<Vec<String>> {
-    elements(xml, name).map(|element| element.text()).collect()
+    elements(xml, name).map(|element| element?.text()).collect()
 }
 
 /// The value of `attribute` on the first element whose local name is
@@ -181,9 +215,10 @@ pub fn texts(xml: &str, name: &str) -> Result<Vec<String>> {
 ///
 /// # Errors
 ///
-/// The value holds an entity XML does not define.
+/// The value holds an entity XML does not define, or the text scanned stops
+/// being XML before the element is found.
 pub fn attribute(xml: &str, name: &str, attribute: &str) -> Result<Option<String>> {
-    match elements(xml, name).next() {
+    match elements(xml, name).next().transpose()? {
         Some(element) => element.attribute(attribute),
         None => Ok(None),
     }
@@ -191,6 +226,8 @@ pub fn attribute(xml: &str, name: &str, attribute: &str) -> Result<Option<String
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     const READ: &str = "predefined entities should read";
@@ -198,25 +235,60 @@ mod tests {
     #[test]
     fn an_element_is_found_by_local_name_whatever_its_prefix() {
         let xml = "<?xml version=\"1.0\"?><a:X>1</a:X><Y>2</Y><Xy>3</Xy><ns2:X>4&amp;</ns2:X>";
-        assert_eq!(content(xml, "X"), Some("1"));
-        assert_eq!(content(xml, "Y"), Some("2"));
-        assert_eq!(content(xml, "Absent"), None);
+        assert_eq!(content(xml, "X"), Ok(Some("1")));
+        assert_eq!(content(xml, "Y"), Ok(Some("2")));
+        assert_eq!(content(xml, "Absent"), Ok(None));
         assert_eq!(texts(xml, "X").expect(READ), ["1", "4&"]);
         assert_eq!(text(xml, "Xy").expect(READ).as_deref(), Some("3"));
-        assert_eq!(content("<X>never closed", "X"), None);
         assert!(texts("<Key>a&nbsp;b</Key>", "Key").is_err());
+    }
+
+    #[test]
+    fn text_that_stops_being_xml_is_refused_after_what_was_found() {
+        let refusals = |xml: &str| -> Vec<std::result::Result<String, String>> {
+            elements(xml, "X")
+                .map(|found| match found {
+                    Ok(element) => Ok(element.content().to_string()),
+                    Err(refused) => Err(refused.message),
+                })
+                .collect()
+        };
+        let whole = "<L><X>1</X><X>2</X></L>";
+        assert_eq!(refusals(whole), [Ok("1".into()), Ok("2".into())]);
+        // Cut short anywhere, it is never read as whole.
+        for end in 1..whole.len() {
+            let found = refusals(&whole[..end]);
+            assert!(
+                found.last().is_some_and(std::result::Result::is_err),
+                "{end}"
+            );
+        }
+        let never = "not XML: the element is never closed at byte 11";
+        assert_eq!(
+            refusals("<L><X>1</X>"),
+            [Ok("1".into()), Err(never.to_string())]
+        );
+        for broken in ["<X>1</X><Y></Z>", "<X>1</X></Y>", "<X>1</X><Y a='>"] {
+            let found = refusals(broken);
+            assert_matches!(found.as_slice(), [Ok(_), Err(_)], "{broken}");
+        }
+        assert!(content("<X>never closed", "X").is_err());
+        assert!(text("<Y>", "X").is_err());
+        assert!(attribute("<P a b='1'/>", "P", "b").is_err());
     }
 
     #[test]
     fn a_nested_same_named_element_is_part_of_the_outer_ones_content() {
         let xml = "<D:response><D:href>/a</D:href><D:response>inner</D:response></D:response>\
                    <response><href>/b</href></response>";
-        let found: Vec<&str> = elements(xml, "response").map(|e| e.content()).collect();
+        let found: Vec<&str> = elements(xml, "response")
+            .map(|found| found.expect("the text should be XML").content())
+            .collect();
         let [outer, other] = found.as_slice() else {
             panic!("two responses should be found, not {found:?}");
         };
         assert!(outer.ends_with("<D:response>inner</D:response>"), "{outer}");
-        assert_eq!(content(other, "href"), Some("/b"));
+        assert_eq!(content(other, "href"), Ok(Some("/b")));
     }
 
     #[test]
@@ -229,10 +301,11 @@ mod tests {
     fn an_element_that_closed_itself_is_found_with_no_content() {
         let found = elements("<X/><X>late</X>", "X")
             .next()
-            .expect("the first X should be found");
+            .expect("the first X should be found")
+            .expect("the text should be XML");
         assert!(found.closed_itself());
         assert_eq!(found.content(), "");
-        assert_eq!(content("<D:collection/>", "collection"), Some(""));
+        assert_eq!(content("<D:collection/>", "collection"), Ok(Some("")));
     }
 
     #[test]

@@ -203,6 +203,12 @@ mod tests {
         let text = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
         let refused = decode("CERTIFICATE", text).expect_err("a body not base64 should be refused");
         assert!(refused.message.contains("CERTIFICATE"), "{refused}");
+        let key = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0c2Vj\ncmV*\n-----END PRIVATE KEY-----\n";
+        let refused = first_of(&["PRIVATE KEY"], key).expect_err("a bad key should be refused");
+        assert_eq!(
+            refused.message,
+            "a PRIVATE KEY block: not base 64 (a character outside the alphabet) at byte 15 of 16"
+        );
         let unclosed = decode("CERTIFICATE", "-----BEGIN CERTIFICATE")
             .expect_err("a label that never closes should be refused");
         assert!(unclosed.message.contains("label"), "{unclosed}");

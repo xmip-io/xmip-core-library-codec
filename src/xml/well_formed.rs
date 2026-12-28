@@ -94,8 +94,8 @@ impl Scope {
     }
 
     /// A start tag at `at`, in the tree's order: its declarations read,
-    /// then its name resolved, then each other attribute resolved, given
-    /// once and its value read.
+    /// then its name resolved, then every other attribute resolved, each
+    /// held to be given once, then their values read.
     fn start(&mut self, tag: Tag<'_>, at: usize) -> Result<(), Refused> {
         if self.open.len() >= MAX_DEPTH {
             return Err(Refused::too_deep(MAX_DEPTH, at));
@@ -115,7 +115,7 @@ impl Scope {
         }
         let (prefix, _) = namespaces::prefixed(tag.name());
         self.resolve(prefix, at)?;
-        let mut given: Vec<Named<'_>> = Vec::new();
+        let mut given: Vec<(Named<'_>, &str)> = Vec::new();
         for written in tag.attributes() {
             let written = written?;
             if namespaces::declared(written.name).is_some() {
@@ -132,10 +132,11 @@ impl Scope {
                 local,
                 namespace,
             };
-            namespaces::given_once(given.iter().copied(), this, at)?;
-            attribute_value(written.value)
-                .map_err(|why| Refused::new(why.message, tag.at_of(written.value)))?;
-            given.push(this);
+            given.push((this, written.value));
+        }
+        namespaces::given_once(given.iter().map(|(this, _)| *this), at)?;
+        for (_, value) in given {
+            attribute_value(value).map_err(|why| Refused::new(why.message, tag.at_of(value)))?;
         }
         if tag.empty() {
             self.bound.truncate(opened);
@@ -166,6 +167,11 @@ mod tests {
             "</a>".repeat(MAX_DEPTH + 1)
         );
         let deepest = format!("{}{}", "<a>".repeat(MAX_DEPTH), "</a>".repeat(MAX_DEPTH));
+        // Compared with one another, so many would take some 10^10 steps.
+        let many: Vec<String> = (0..100_000).map(|at| format!(" a{at}=''")).collect();
+        let many = many.concat();
+        let wide = format!("<a{many}/>");
+        let wide_again = format!("<a{many} a7=''/>");
         let texts = [
             "\u{feff}<?xml version=\"1.0\"?><!-- c --><o:a xmlns:o='urn:o' k=\"v\">t &amp; u\
              <![CDATA[<x>]]><?pi go?><b xmlns=''/></o:a>\n",
@@ -179,6 +185,10 @@ mod tests {
             "<a x='1' x='2'/>",
             "<a xmlns:p='urn:n' xmlns:q='urn:n' p:x='1' q:x='2'/>",
             "<a x='&bad;'/>",
+            "<a x='&bad;' y='1' y='2'/>",
+            "<a x='1' x='2' p:y='1'/>",
+            wide.as_str(),
+            wide_again.as_str(),
             "<a xmlns:p='&bad;'/>",
             "<a xml:lang='en'/>",
             "<a><p:b xmlns:p='urn:p'/><p:c/></a>",

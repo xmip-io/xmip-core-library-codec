@@ -67,6 +67,29 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// `text`, held to what XML 1.0 can carry (section 2.2, `Char`): it has no
+/// way to write any other character, escaped or not, so a writer handed text
+/// from a format that can asks this first.
+///
+/// # Errors
+///
+/// The first character XML has no way to write, by its number and its byte.
+pub fn expressible(text: &str) -> Result<&str> {
+    let carried = |character: char| match character {
+        '\t' | '\n' | '\r' => true,
+        '\u{fffe}' | '\u{ffff}' => false,
+        // What is no character at all, a surrogate, no `char` is.
+        other => other >= ' ',
+    };
+    match text.char_indices().find(|(_, one)| !carried(*one)) {
+        None => Ok(text),
+        Some((at, one)) => Err(CodecError::new(format!(
+            "the character U+{:04X} at byte {at}, which XML cannot carry",
+            u32::from(one)
+        ))),
+    }
+}
+
 /// The pieces escaped `text` is written in: each run of plain text, and the
 /// entity the character that ends it is written as.
 fn escaped(text: &str) -> impl Iterator<Item = &str> {
@@ -220,6 +243,21 @@ mod tests {
     }
 
     const READ: &str = "predefined entities and references should read";
+
+    #[test]
+    fn a_character_xml_has_no_way_to_write_is_refused_by_its_number() {
+        let held = "a\t\r\n \u{7f}\u{85}\u{fffd}\u{10ffff}";
+        assert_eq!(expressible(held), Ok(held));
+        for (text, said) in [
+            ("ab\u{1}", "U+0001 at byte 2"),
+            ("\0", "U+0000 at byte 0"),
+            ("é\u{1f}", "U+001F at byte 2"),
+            ("\u{ffff}", "U+FFFF at byte 0"),
+        ] {
+            let refused = expressible(text).expect_err("the character should be refused");
+            assert!(refused.message.contains(said), "{refused}");
+        }
+    }
 
     #[test]
     fn character_references_are_read_in_both_radixes() {

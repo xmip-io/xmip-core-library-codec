@@ -43,13 +43,13 @@ const URL_SAFE_VALUES: [u8; 256] = values(URL_SAFE);
 /// `bytes` in base 64, padded with `=` to a multiple of four characters.
 #[must_use]
 pub fn encode(bytes: &[u8]) -> String {
-    padded(encoding(bytes, STANDARD))
+    encoding(bytes, STANDARD, true)
 }
 
 /// `bytes` in base 64 without the padding, as SSH writes a fingerprint.
 #[must_use]
 pub fn encode_unpadded(bytes: &[u8]) -> String {
-    encoding(bytes, STANDARD)
+    encoding(bytes, STANDARD, false)
 }
 
 /// The bytes `text` spells in base 64, padded or not.
@@ -60,7 +60,9 @@ pub fn encode_unpadded(bytes: &[u8]) -> String {
 ///
 /// # Errors
 /// A character outside the alphabet, padding in the wrong place, a length
-/// no encoding has, or bits set past the last byte.
+/// no encoding has, or bits set past the last byte: refused by where and by
+/// the text's length, never quoting it, since what is carried in base 64 is
+/// often a key.
 pub fn decode(text: &str) -> Result<Vec<u8>> {
     decoding(text, &STANDARD_VALUES, "base 64")
 }
@@ -69,7 +71,7 @@ pub fn decode(text: &str) -> Result<Vec<u8>> {
 /// (RFC 7515 section 2).
 #[must_use]
 pub fn encode_url_unpadded(bytes: &[u8]) -> String {
-    encoding(bytes, URL_SAFE)
+    encoding(bytes, URL_SAFE, false)
 }
 
 /// The bytes `text` spells in base64url, padded or not, as strictly as
@@ -81,17 +83,14 @@ pub fn decode_url(text: &str) -> Result<Vec<u8>> {
     decoding(text, &URL_SAFE_VALUES, "base64url")
 }
 
-fn padded(mut out: String) -> String {
-    while !out.len().is_multiple_of(4) {
-        out.push('=');
-    }
-    out
-}
-
 /// Three bytes to four digits at a time into a byte buffer, the short tail
 /// last: a character pushed at a time was slow enough in a debug build that
 /// a near end encoding a payload at google-pub-sub's ceiling reached its far
 /// end after the far end had stopped waiting (2026-09-24).
+///
+/// The buffer is made once, of the length the padded text needs, and never
+/// grows: growing would free a copy of what is encoded, a key perhaps, that
+/// nothing wipes.
 ///
 /// # Panics
 ///
@@ -100,7 +99,7 @@ fn padded(mut out: String) -> String {
     clippy::expect_used,
     reason = "every digit is from an ASCII alphabet, so the bytes are UTF-8"
 )]
-fn encoding(bytes: &[u8], alphabet: &[u8; 64]) -> String {
+fn encoding(bytes: &[u8], alphabet: &[u8; 64], padded: bool) -> String {
     let digit = |word: u32, shift: u32| {
         // Six bits are under 64, so `get` always finds the digit.
         alphabet
@@ -114,7 +113,8 @@ fn encoding(bytes: &[u8], alphabet: &[u8; 64]) -> String {
         reason = "a slice holds at most isize::MAX bytes, so four digits for every three fit"
     )]
     let length = whole.len() * 4;
-    let mut out = vec![0u8; length];
+    let mut out = Vec::with_capacity(length.saturating_add(4));
+    out.resize(length, 0u8);
     for (at, [first, second, third]) in out.as_chunks_mut::<4>().0.iter_mut().zip(whole) {
         let word = u32::from(*first) << 16 | u32::from(*second) << 8 | u32::from(*third);
         *at = [
@@ -136,35 +136,44 @@ fn encoding(bytes: &[u8], alphabet: &[u8; 64]) -> String {
             .take(digits)
             .map(|shift| digit(word, shift)),
     );
+    if padded && digits > 0 {
+        out.extend([b'='; 4].into_iter().skip(digits));
+    }
     String::from_utf8(out).expect("every digit should be from an ASCII alphabet")
 }
 
+/// What `digit` stands for in `values`, or [`NOT_A_DIGIT`].
+fn value(values: &[u8; 256], digit: u8) -> u8 {
+    values
+        .get(usize::from(digit))
+        .copied()
+        .unwrap_or(NOT_A_DIGIT)
+}
+
 fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
-    // The text is quoted only while short: a refused payload of megabytes is
-    // named by its length, not copied into the message.
-    let refused = |why: &str| {
-        let shown = if text.len() <= 80 {
-            format!("{text:?}")
-        } else {
-            format!("{} characters", text.len())
-        };
-        CodecError::new(format!("not {name} ({why}): {shown}"))
-    };
     let digits = text.trim_end_matches('=');
+    let refused = |why: &str, at: usize| {
+        CodecError::new(format!("not {name} ({why}) at byte {at} of {}", text.len()))
+    };
+    // Where the first character outside the alphabet lies, looked for only
+    // once one is met.
+    let stranger = || {
+        let met = digits
+            .bytes()
+            .position(|digit| value(values, digit) == NOT_A_DIGIT);
+        refused(
+            "a character outside the alphabet",
+            met.unwrap_or(digits.len()),
+        )
+    };
     // The `=` trimmed away: `digits` is the text less them.
     let padding = text.len().abs_diff(digits.len());
     if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
-        return Err(refused("the padding does not fit the length"));
+        return Err(refused("the padding does not fit the length", digits.len()));
     }
     if digits.len() % 4 == 1 {
-        return Err(refused("a length no encoding has"));
+        return Err(refused("a length no encoding has", digits.len()));
     }
-    let value = |digit: u8| {
-        values
-            .get(usize::from(digit))
-            .copied()
-            .unwrap_or(NOT_A_DIGIT)
-    };
     // Four digits to three bytes at a time, one check for all four: a value
     // is under 64 and NOT_A_DIGIT is not, so a digit outside the alphabet
     // sets a bit no digit has. Written into a buffer sized once; the short
@@ -173,13 +182,18 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
     // ceiling answered after its near end stopped waiting (2026-09-24).
     let (whole, tail) = digits.as_bytes().as_chunks::<4>();
     let Some(length) = whole.len().checked_mul(3) else {
-        return Err(refused("a length no encoding has"));
+        return Err(refused("a length no encoding has", digits.len()));
     };
     let mut out = vec![0u8; length];
     for (at, [a, b, c, d]) in out.as_chunks_mut::<3>().0.iter_mut().zip(whole) {
-        let (a, b, c, d) = (value(*a), value(*b), value(*c), value(*d));
+        let (a, b, c, d) = (
+            value(values, *a),
+            value(values, *b),
+            value(values, *c),
+            value(values, *d),
+        );
         if (a | b | c | d) & 0xc0 != 0 {
-            return Err(refused("a character outside the alphabet"));
+            return Err(stranger());
         }
         let word = u32::from(a) << 18 | u32::from(b) << 12 | u32::from(c) << 6 | u32::from(d);
         let [_, first, second, third] = word.to_be_bytes();
@@ -188,9 +202,9 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
     if !tail.is_empty() {
         let mut word = 0u32;
         for (digit, shift) in tail.iter().zip([18, 12, 6]) {
-            let read = value(*digit);
+            let read = value(values, *digit);
             if read == NOT_A_DIGIT {
-                return Err(refused("a character outside the alphabet"));
+                return Err(stranger());
             }
             word |= u32::from(read) << shift;
         }
@@ -204,7 +218,7 @@ fn decoding(text: &str, values: &[u8; 256], name: &str) -> Result<Vec<u8>> {
             third
         };
         if past != 0 {
-            return Err(refused("bits set past the last byte"));
+            return Err(refused("bits set past the last byte", digits.len()));
         }
     }
     Ok(out)
@@ -268,6 +282,47 @@ mod tests {
             every
         );
         assert!(encode(&every).contains('+') && encode(&every).contains('/'));
+    }
+
+    #[test]
+    fn what_is_encoded_is_written_in_one_buffer_that_never_grows() {
+        for length in 0..=64 {
+            let encoded = encode(&vec![0xa5; length]);
+            assert_eq!(encoded.len(), length.div_ceil(3) * 4, "{length}");
+            // As much as was asked for at first: grown, it would be twice
+            // that.
+            let asked = length / 3 * 4 + 4;
+            assert_eq!(encoded.capacity(), asked, "{length}");
+            let bare = encode_unpadded(&vec![0xa5; length]);
+            assert_eq!(bare.capacity(), asked, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_where_and_how_long_and_never_the_text() {
+        let key = "MC4CAQAwBQYDK2VwBCIEIJ-secret-that-must-not-be-written-anywhere";
+        for (text, said) in [
+            (key, "a character outside the alphabet) at byte 22 of 63"),
+            (
+                "c2VjcmV0c2Vj*",
+                "a length no encoding has) at byte 13 of 13",
+            ),
+            (
+                "c2VjcmV0c2=",
+                "the padding does not fit the length) at byte 10 of 11",
+            ),
+            (
+                "c2VjcmV0c2Vjcm*=",
+                "a character outside the alphabet) at byte 14 of 16",
+            ),
+            (
+                "c2VjcmV0c2Vjcm9=",
+                "bits set past the last byte) at byte 15 of 16",
+            ),
+        ] {
+            let refused = decode(text).expect_err("the text should be refused");
+            assert_eq!(refused.message, format!("not base 64 ({said}"));
+        }
     }
 
     #[test]

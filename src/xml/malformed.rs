@@ -28,6 +28,12 @@ impl std::fmt::Display for Malformed {
 
 impl std::error::Error for Malformed {}
 
+impl From<Malformed> for crate::CodecError {
+    fn from(malformed: Malformed) -> Self {
+        Self::new(format!("not XML: {malformed}"))
+    }
+}
+
 /// A `quick-xml` failure in the estate's words, at `at`.
 pub(crate) fn refused(error: &quick_xml::Error, at: usize) -> Malformed {
     use quick_xml::errors::{IllFormedError, SyntaxError};

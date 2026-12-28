@@ -6,6 +6,7 @@
 //! — each refused in the same words wherever it is met.
 
 use super::tree::Refused;
+use crate::repeat::repeated;
 
 /// The prefix an attribute named `name` declares a namespace for, a slice
 /// of `name` — empty for the default namespace — or `None` where it
@@ -80,30 +81,30 @@ pub(crate) struct Named<'a> {
     pub(crate) namespace: Option<&'a str>,
 }
 
-/// `this`, given after `before` in one start tag.
+/// One start tag's attributes, `given` in order, each held to be given once.
 ///
 /// # Errors
-/// One of `before` is the same attribute — the same name, or, in a
+/// One is the same attribute as one before it — the same name, or, in a
 /// namespace, the same local name in the same namespace by another prefix:
 /// refused at `at`.
 pub(crate) fn given_once<'a>(
-    before: impl IntoIterator<Item = Named<'a>>,
-    this: Named<'_>,
+    given: impl ExactSizeIterator<Item = Named<'a>> + Clone,
     at: usize,
 ) -> Result<(), Refused> {
-    let twice = before.into_iter().any(|other| {
-        other.name == this.name
-            || (this.namespace.is_some()
-                && other.name.get(other.local..) == this.name.get(this.local..)
-                && other.namespace == this.namespace)
+    // A name in a namespace is that and its local name, and one in none is
+    // itself: one name written twice is in one namespace, both times.
+    let same = given.clone().map(|this| match this.namespace {
+        Some(_) => (this.namespace, this.name.get(this.local..)),
+        None => (None, Some(this.name)),
     });
-    if twice {
-        return Err(Refused::new(
-            format!("the attribute '{}' is given twice", this.name),
-            at,
-        ));
-    }
-    Ok(())
+    let Some(again) = repeated(same) else {
+        return Ok(());
+    };
+    let name = given.map(|this| this.name).nth(again).unwrap_or_default();
+    Err(Refused::new(
+        format!("the attribute '{name}' is given twice"),
+        at,
+    ))
 }
 
 #[cfg(test)]
@@ -149,10 +150,12 @@ mod tests {
             local,
             namespace,
         };
+        let once = |pair: [Named<'_>; 2]| given_once(pair.into_iter(), 0).is_ok();
         let a = named("a:x", 2, Some("urn:n"));
-        assert!(given_once([a], named("b:x", 2, Some("urn:n")), 0).is_err());
-        assert!(given_once([a], named("b:x", 2, Some("urn:m")), 0).is_ok());
-        assert!(given_once([named("x", 0, None)], named("x", 0, None), 0).is_err());
-        assert!(given_once([named("x", 0, None)], named("y:x", 2, Some("urn:n")), 0).is_ok());
+        assert!(!once([a, named("b:x", 2, Some("urn:n"))]));
+        assert!(once([a, named("b:x", 2, Some("urn:m"))]));
+        let x = named("x", 0, None);
+        assert!(!once([x, x]));
+        assert!(once([x, named("y:x", 2, Some("urn:n"))]));
     }
 }

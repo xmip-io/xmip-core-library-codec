@@ -39,7 +39,8 @@
 //! differs.
 //!
 //! Structure: [`depth`] is the one cap on how deep a recursive reader goes
-//! before the bytes it is given are refused as hostile.
+//! before the bytes it is given are refused as hostile. [`repeat`] finds
+//! what is given twice, however many are given.
 //!
 //! Randomness: [`random`] fills bytes from the operating system's random
 //! source, the one place a key, salt, nonce, challenge or id is drawn.
@@ -67,6 +68,7 @@ pub mod pem;
 pub mod percent;
 pub mod place;
 pub mod random;
+pub mod repeat;
 pub mod resource;
 pub mod sha1;
 pub mod toml;
