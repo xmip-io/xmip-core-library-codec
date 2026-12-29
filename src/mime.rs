@@ -24,7 +24,7 @@ use crate::{CodecError, hex, random};
 mod media;
 
 use media::bare_type;
-pub use media::{is_xml, media_type, parameter, set_charset};
+pub use media::*;
 
 /// The longest boundary RFC 2046 allows.
 const BOUNDARY_MAX: usize = 70;
@@ -67,13 +67,13 @@ impl Part {
     /// The part's `Content-Type`.
     #[must_use]
     pub fn content_type(&self) -> Option<&str> {
-        self.header_value("Content-Type")
+        self.header_value(crate::header::CONTENT_TYPE)
     }
 
     /// The part's `Content-ID`, its angle brackets off.
     #[must_use]
     pub fn content_id(&self) -> Option<&str> {
-        self.header_value("Content-ID")
+        self.header_value(crate::header::CONTENT_ID)
             .map(|value| value.strip_circumfix('<', '>').unwrap_or(value))
     }
 }
@@ -371,7 +371,7 @@ mod tests {
         // Open problem 38, 2026-12-02: a last part as large as a Message
         // is written on as it is read, between what goes before and after.
         let parts = [
-            Part::new(b"<envelope/>".to_vec()).header("Content-Type", "text/xml"),
+            Part::new(b"<envelope/>".to_vec()).header(crate::header::CONTENT_TYPE, TEXT_XML),
             Part::new(b"\x00UNA\r\n--b\xff".to_vec()).header("Content-Id", "<body>"),
         ];
         let whole = write("b1", &parts);
@@ -385,22 +385,16 @@ mod tests {
     #[test]
     fn a_boundary_is_read_from_its_multipart_type_and_nothing_else() {
         let related = "Multipart/Related; type=text/xml; boundary=\"q r\"";
-        let declared = boundary_of(related, "multipart/related")
+        let declared = boundary_of(related, RELATED)
             .expect("a multipart/related type should declare its boundary");
         assert_eq!(declared, "q r");
-        assert!(
-            boundary_of(related, "multipart/report").is_err(),
-            "another type"
-        );
-        assert!(boundary_of("multipart/related", "multipart/related").is_err());
-        assert!(boundary_of("multipart/related; boundary=", "multipart/related").is_err());
+        assert!(boundary_of(related, REPORT).is_err(), "another type");
+        assert!(boundary_of(RELATED, RELATED).is_err());
+        assert!(boundary_of("multipart/related; boundary=", RELATED).is_err());
         let long = format!("multipart/related; boundary={}", "b".repeat(71));
-        assert!(boundary_of(&long, "multipart/related").is_err(), "over 70");
+        assert!(boundary_of(&long, RELATED).is_err(), "over 70");
         let spaced = "multipart/related; boundary=\"b \"";
-        assert!(
-            boundary_of(spaced, "multipart/related").is_err(),
-            "ends in a space"
-        );
+        assert!(boundary_of(spaced, RELATED).is_err(), "ends in a space");
     }
 
     #[test]
@@ -415,10 +409,7 @@ mod tests {
         assert_eq!(parameter("a/b; x=\"1", "x"), Some("\"1"));
         assert_eq!(parameter("a/b; x", "x"), None);
         assert_eq!(parameter("x=1", "x"), None);
-        assert_eq!(
-            media_type(" Multipart/Related ; type=x"),
-            "multipart/related"
-        );
+        assert_eq!(media_type(" Multipart/Related ; type=x"), RELATED);
     }
 
     #[test]
@@ -426,10 +417,10 @@ mod tests {
         let every: Vec<u8> = (0..=255).collect();
         let parts = vec![
             Part::new(b"<Envelope/>".to_vec())
-                .header("Content-Type", "application/soap+xml")
-                .header("Content-ID", "<root@xmip>"),
-            Part::new(every).header("Content-Type", "application/octet-stream"),
-            Part::new(Vec::new()).header("Content-ID", "empty"),
+                .header(crate::header::CONTENT_TYPE, SOAP)
+                .header(crate::header::CONTENT_ID, "<root@xmip>"),
+            Part::new(every).header(crate::header::CONTENT_TYPE, OCTET_STREAM),
+            Part::new(Vec::new()).header(crate::header::CONTENT_ID, "empty"),
             Part::new(b"\r\n--x\r\n".to_vec()),
         ];
         let boundary = boundary();
@@ -439,7 +430,7 @@ mod tests {
         assert_eq!(back, parts);
         assert_eq!(back[0].content_id(), Some("root@xmip"));
         assert_eq!(back[2].content_id(), Some("empty"));
-        assert_eq!(back[1].content_type(), Some("application/octet-stream"));
+        assert_eq!(back[1].content_type(), Some(OCTET_STREAM));
     }
 
     #[test]

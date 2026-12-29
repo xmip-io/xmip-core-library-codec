@@ -1,6 +1,87 @@
 //! A media type as a header writes it (RFC 2045 section 5.1): the type
 //! itself, its parameters, and the charset one names.
 
+// The types more than one module names, each written out here and nowhere
+// else (open problem 739): test/PropertyName.Test.ps1 refuses a second one.
+// A type one module alone knows is that module's own.
+
+macro_rules! named {
+    ($($(#[$said:meta])* $name:ident = $text:literal;)*) => {
+        $($(#[$said])* pub const $name: &str = $text;)*
+
+        /// Every type named here.
+        static NAMED: &[&str] = &[$($name),*];
+    };
+}
+
+named! {
+    /// JSON (RFC 8259).
+    JSON = "application/json";
+    /// XML (RFC 7303).
+    XML = "application/xml";
+    /// XML as text (RFC 7303): the same as [`XML`], which is preferred.
+    TEXT_XML = "text/xml";
+    /// Text and nothing said of what is in it (RFC 2046).
+    PLAIN_TEXT = "text/plain";
+    /// Bytes and nothing said of what they are (RFC 2046).
+    OCTET_STREAM = "application/octet-stream";
+    /// Comma-separated values (RFC 4180).
+    CSV = "text/csv";
+    /// HTML (RFC 2854).
+    HTML = "text/html";
+    /// A PNG picture.
+    PNG = "image/png";
+    /// Apache Avro.
+    AVRO = "application/avro";
+    /// Protocol Buffers.
+    PROTOBUF = "application/protobuf";
+    /// Protocol Buffers, as it was named before it was registered.
+    X_PROTOBUF = "application/x-protobuf";
+    /// Protocol Buffers, as Google names it.
+    GOOGLE_PROTOBUF = "application/vnd.google.protobuf";
+    /// UN/EDIFACT (RFC 1767), in the lower case a type is compared in.
+    EDIFACT = "application/edifact";
+    /// ASC X12 (RFC 1767), in the lower case a type is compared in.
+    EDI_X12 = "application/edi-x12";
+    /// HL7 FHIR in JSON.
+    FHIR_JSON = "application/fhir+json";
+    /// An `AsyncAPI` document in JSON.
+    ASYNCAPI_JSON = "application/vnd.aai.asyncapi+json";
+    /// An `OpenAPI` document in JSON.
+    OPENAPI_JSON = "application/vnd.oai.openapi+json";
+    /// YAML (RFC 9512).
+    YAML = "application/yaml";
+    /// TOML.
+    TOML = "application/toml";
+    /// Token-Oriented Object Notation.
+    TOON = "application/toon";
+    /// SQL (RFC 6922).
+    SQL = "application/sql";
+    /// `GraphQL`.
+    GRAPHQL = "application/graphql";
+    /// A form's names and values.
+    FORM = "application/x-www-form-urlencoded";
+    /// SOAP 1.2 (RFC 3902).
+    SOAP = "application/soap+xml";
+    /// A WSDL 2.0 description.
+    WSDL = "application/wsdl+xml";
+    /// XML with its binary parts beside it (XOP).
+    XOP = "application/xop+xml";
+    /// What went wrong with an HTTP request (RFC 9457).
+    PROBLEM_JSON = "application/problem+json";
+    /// Parts that make one whole (RFC 2387).
+    RELATED = "multipart/related";
+    /// A report on a message (RFC 6522).
+    REPORT = "multipart/report";
+}
+
+/// `text` as the program holds it, where it is a media type named here: what
+/// reads one from a record or off the wire refers to that and copies nothing.
+#[must_use]
+pub fn known(text: &str) -> Option<&'static str> {
+    NAMED.iter().copied().find(|named| *named == text)
+}
+
 /// The media type of a header value without its parameters, lower-case:
 /// `multipart/related` of `Multipart/Related; boundary=b1`.
 #[must_use]
@@ -39,14 +120,12 @@ pub fn is_xml(value: &str) -> bool {
         || bare.ends_with("+xml")
 }
 
-/// `value`, a media type, made to name `charset` where it names one: the
-/// rest of it as written, and all of it where it names none.
-pub fn set_charset(value: &mut String, charset: &str) {
-    let Some(named) = parameter(value, "charset") else {
-        return;
-    };
-    if named.eq_ignore_ascii_case(charset) {
-        return;
+/// `value`, a media type, naming `charset` in place of the one it names, the
+/// rest of it as written; nothing where it names none, or that one.
+#[must_use]
+pub fn with_charset(value: &str, charset: &str) -> Option<String> {
+    if parameter(value, "charset")?.eq_ignore_ascii_case(charset) {
+        return None;
     }
     let mut written = String::with_capacity(value.len().saturating_add(charset.len()));
     for (at, part) in value.split(';').enumerate() {
@@ -62,7 +141,7 @@ pub fn set_charset(value: &mut String, charset: &str) {
             _ => written.push_str(part),
         }
     }
-    *value = written;
+    Some(written)
 }
 
 #[cfg(test)]
@@ -74,17 +153,24 @@ mod tests {
         for (value, renamed) in [
             (
                 "text/xml; charset=\"ISO-8859-1\"; a=b",
-                "text/xml; charset=UTF-8; a=b",
+                Some("text/xml; charset=UTF-8; a=b"),
             ),
-            ("text/xml;Charset=latin1", "text/xml;Charset=UTF-8"),
-            ("text/xml; charset=utf-8", "text/xml; charset=utf-8"),
-            ("text/xml", "text/xml"),
+            ("text/xml;Charset=latin1", Some("text/xml;Charset=UTF-8")),
+            ("text/xml; charset=utf-8", None),
+            ("text/xml", None),
         ] {
-            let mut written = value.to_string();
-            set_charset(&mut written, "UTF-8");
-            assert_eq!(written, renamed);
+            assert_eq!(with_charset(value, "UTF-8").as_deref(), renamed);
         }
         assert!(is_xml("TEXT/XML") && is_xml("application/soap+xml; charset=utf-8"));
         assert!(!is_xml("text/csv"));
+    }
+
+    #[test]
+    fn a_named_type_is_the_programs_own_text() {
+        for named in NAMED {
+            let read = String::from(*named);
+            assert_eq!(known(&read).map(str::as_ptr), Some(named.as_ptr()));
+        }
+        assert_eq!(known("text/xml; charset=utf-8"), None);
     }
 }
