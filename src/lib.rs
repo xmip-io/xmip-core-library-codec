@@ -16,7 +16,8 @@
 //! its text with; [`toml`] quotes and reads TOML basic strings; [`xml`] is
 //! the estate's one XML reader — in memory, streamed, as a tree and as a
 //! protocol's flat scan — and escapes its character data; [`percent`]
-//! writes and reads RFC 3986's percent-encoding; [`mime`] reads a header's
+//! writes and reads RFC 3986's percent-encoding; [`uri`] reads a URI reference
+//! into its parts, resolves and checks it; [`mime`] reads a header's
 //! media type and parameters and writes and reads a multipart body;
 //! [`place`] is where a byte of text is, by line and column, whether the
 //! text is held or read again a piece at a time.
@@ -74,6 +75,7 @@ pub mod resource;
 pub mod sha1;
 pub mod toml;
 pub mod unicode;
+pub mod uri;
 pub mod utf16;
 pub mod varint;
 pub mod version;
