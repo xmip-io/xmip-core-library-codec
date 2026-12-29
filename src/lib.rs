@@ -28,7 +28,8 @@
 //! written and read over them; [`varint`] is the base-128 varint and its
 //! zig-zag; [`hex`] and [`base64`] spell bytes as text; [`unicode`] is
 //! text in the encoding form a setting declares, strictly both ways, and
-//! [`charset`] text in the WHATWG standard's encodings, whole or in pieces;
+//! [`charset`] text in the WHATWG standard's encodings; [`encoding`] finds
+//! which of either a text is in and translates it into another;
 //! [`utf16`] is text as the Windows protocols write it; [`wide`] is text
 //! as the Windows API takes it, ended by a NUL; [`version`] is what a
 //! Windows executable says it is, and [`resource`] the resource file a
@@ -61,6 +62,7 @@ pub mod crc;
 pub mod cursor;
 pub mod depth;
 pub mod digest;
+pub mod encoding;
 pub mod field;
 pub mod filetime;
 pub mod form;

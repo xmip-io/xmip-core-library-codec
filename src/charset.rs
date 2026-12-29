@@ -1,6 +1,6 @@
 //! Text in the encodings the WHATWG Encoding Standard names — a legacy
 //! Party's `windows-1252`, `iso-8859-1`, `shift_jis`, and UTF-16 — read
-//! into UTF-8 and written from it, whole or a piece at a time.
+//! into UTF-8 and written from it, a piece at a time.
 //!
 //! Strict both ways (ADR-0038, amendment 2026-09-26): bytes that are not the
 //! encoding, and a character the encoding cannot write, are refused, never
@@ -8,12 +8,9 @@
 //! A byte order mark is never read here: what reads one says which encoding
 //! it means. The standard's labels name an encoding, and its "replacement"
 //! encoding, which reads anything as one refusal, is named by none. The one
-//! place `encoding_rs` is used: the XML reader's edge (`xml::decoded`) and
-//! the Character Encoding prepare unit read and write through it. The
-//! Unicode forms the standard does not write — UTF-16 out, UTF-32 both ways
-//! — are [`unicode`](crate::unicode)'s.
-
-use std::borrow::Cow;
+//! place `encoding_rs` is used, and [`encoding`](crate::encoding) reads and
+//! writes text through it, with the Unicode forms the standard does not
+//! write — UTF-16 out, UTF-32 both ways — from [`unicode`](crate::unicode).
 
 use encoding_rs::{DecoderResult, EncoderResult, Encoding};
 
@@ -42,27 +39,6 @@ impl Charset {
         self.0.name()
     }
 
-    /// Whether each of its characters is one byte.
-    #[must_use]
-    pub fn is_single_byte(self) -> bool {
-        self.0.is_single_byte()
-    }
-
-    /// Whether text is written in it, not only read: the standard writes
-    /// UTF-16 and a few others as another encoding.
-    #[must_use]
-    pub fn is_written(self) -> bool {
-        self.0.output_encoding() == self.0
-    }
-
-    /// `bytes` read whole, `None` where they are not this encoding; UTF-8
-    /// that is valid is borrowed as it is.
-    #[must_use]
-    pub fn decode(self, bytes: &[u8]) -> Option<Cow<'_, str>> {
-        self.0
-            .decode_without_bom_handling_and_without_replacement(bytes)
-    }
-
     /// A reading a piece at a time.
     #[must_use]
     pub fn decoder(self) -> Decoder {
@@ -76,26 +52,13 @@ impl Charset {
     }
 }
 
-/// What a piece read came to.
+/// Bytes that are not the encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decoded {
-    /// The piece is used up.
-    InputEmpty,
-    /// The room given is full; give more and the rest of the piece.
-    OutputFull,
-    /// Bytes that are not the encoding end this many bytes back.
-    Malformed(u8),
-}
-
-/// What a piece written came to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoded {
-    /// The piece is used up.
-    InputEmpty,
-    /// The room given is full; give more and the rest of the piece.
-    OutputFull,
-    /// A character the encoding cannot write.
-    Unmappable(char),
+pub struct Malformed {
+    /// How many of the piece's bytes were read when they were met.
+    pub read: usize,
+    /// How many bytes back they begin.
+    pub length: u8,
 }
 
 /// The standard's encoding read into UTF-8 a piece at a time.
@@ -111,18 +74,37 @@ impl core::fmt::Debug for Decoder {
 }
 
 impl Decoder {
-    /// `bytes` read into `utf8`, `last` where no piece follows: what it came
-    /// to, how many bytes it read and how many it wrote.
-    pub fn decode(&mut self, bytes: &[u8], utf8: &mut [u8], last: bool) -> (Decoded, usize, usize) {
-        let (result, read, written) = self.0.decode_to_utf8_without_replacement(bytes, utf8, last);
-        let step = match result {
-            DecoderResult::InputEmpty => Decoded::InputEmpty,
-            DecoderResult::OutputFull => Decoded::OutputFull,
-            DecoderResult::Malformed(length, _) => Decoded::Malformed(length),
-        };
-        (step, read, written)
+    /// The whole of `bytes` read onto the end of `text`, `last` where no
+    /// piece follows; a character cut at its end waits for the next piece.
+    ///
+    /// # Errors
+    /// Bytes that are not the encoding.
+    pub fn decode(&mut self, bytes: &[u8], text: &mut String, last: bool) -> Result<(), Malformed> {
+        let mut at = 0_usize;
+        loop {
+            let rest = bytes.get(at..).unwrap_or_default();
+            text.reserve(rest.len().saturating_add(ROOM));
+            let (result, read) = self
+                .0
+                .decode_to_string_without_replacement(rest, text, last);
+            at = at.saturating_add(read);
+            match result {
+                DecoderResult::InputEmpty => return Ok(()),
+                DecoderResult::OutputFull => {}
+                DecoderResult::Malformed(length, after) => {
+                    return Err(Malformed {
+                        read: at,
+                        length: length.saturating_add(after),
+                    });
+                }
+            }
+        }
     }
 }
+
+/// Room for a character more than a piece has bytes, whatever the encoding,
+/// so every turn gets on.
+const ROOM: usize = 16;
 
 /// UTF-8 written in the standard's encoding a piece at a time.
 pub struct Encoder(encoding_rs::Encoder);
@@ -137,21 +119,27 @@ impl core::fmt::Debug for Encoder {
 }
 
 impl Encoder {
-    /// `text` written into `bytes`, `last` where no piece follows: what it
-    /// came to, how many bytes of `text` it read and how many it wrote.
-    pub fn encode(&mut self, text: &str, bytes: &mut [u8], last: bool) -> (Encoded, usize, usize) {
-        let (result, read, written) = self
-            .0
-            .encode_from_utf8_without_replacement(text, bytes, last);
-        let step = match result {
-            EncoderResult::InputEmpty => Encoded::InputEmpty,
-            EncoderResult::OutputFull => Encoded::OutputFull,
-            EncoderResult::Unmappable(character) => Encoded::Unmappable(character),
-        };
-        (step, read, written)
+    /// The whole of `text` written onto the end of `bytes`, `last` where no
+    /// piece follows.
+    ///
+    /// # Errors
+    /// The first character the encoding cannot write.
+    pub fn encode(&mut self, text: &str, bytes: &mut Vec<u8>, last: bool) -> Result<(), char> {
+        let mut rest = text;
+        loop {
+            bytes.reserve(rest.len().saturating_add(ROOM));
+            let (result, read) = self
+                .0
+                .encode_from_utf8_to_vec_without_replacement(rest, bytes, last);
+            rest = rest.get(read..).unwrap_or_default();
+            match result {
+                EncoderResult::InputEmpty => return Ok(()),
+                EncoderResult::OutputFull => {}
+                EncoderResult::Unmappable(character) => return Err(character),
+            }
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,33 +148,27 @@ mod tests {
     fn a_label_names_an_encoding_and_the_replacement_encoding_is_named_by_none() {
         let latin = Charset::named(" ISO-8859-1 ").expect("ISO-8859-1 should be a label");
         assert_eq!(latin.name(), "windows-1252");
-        assert!(latin.is_single_byte() && latin.is_written());
-        let utf16 = Charset::named("utf-16").expect("utf-16 should be a label");
-        assert!(!utf16.is_written());
         assert_eq!(Charset::named("iso-2022-kr"), None);
         assert_eq!(Charset::named("klingon"), None);
     }
 
     #[test]
-    fn text_is_read_and_written_strictly_whole_and_in_pieces() {
+    fn text_is_read_and_written_strictly_in_pieces() {
         let latin = Charset::named("windows-1252").expect("windows-1252 should be a label");
-        let read = latin.decode(b"caf\xE9");
-        assert_eq!(read.expect("every byte should be windows-1252"), "café");
-        assert!(Charset::UTF_8.decode(b"ok\xFF").is_none());
-        assert!(matches!(
-            Charset::UTF_8.decode(b"ok"),
-            Some(Cow::Borrowed("ok"))
-        ));
-        let mut utf8 = [0u8; 16];
-        let (step, read, written) = latin.decoder().decode(b"\x80", &mut utf8, true);
-        assert_eq!(
-            (step, read, utf8.get(..written)),
-            (Decoded::InputEmpty, 1, Some("€".as_bytes()))
-        );
-        let mut bytes = [0u8; 16];
-        let (step, _, _) = latin.encoder().encode("日", &mut bytes, true);
-        assert_eq!(step, Encoded::Unmappable('日'));
-        let (step, _, _) = Charset::UTF_8.decoder().decode(b"\xFF", &mut utf8, true);
-        assert!(matches!(step, Decoded::Malformed(_)));
+        let mut text = String::new();
+        let read = latin.decoder().decode(b"caf\xE9 \x80", &mut text, true);
+        assert_eq!((read, text.as_str()), (Ok(()), "café €"));
+        let mut bytes = Vec::new();
+        let written = latin.encoder().encode(&text, &mut bytes, true);
+        assert_eq!((written, &bytes[..]), (Ok(()), &b"caf\xE9 \x80"[..]));
+        assert_eq!(latin.encoder().encode("日", &mut bytes, true), Err('日'));
+
+        let mut text = String::new();
+        let mut decoder = Charset::UTF_8.decoder();
+        assert_eq!(decoder.decode(b"a\xC3", &mut text, false), Ok(()));
+        assert_eq!(decoder.decode(b"\xA9", &mut text, true), Ok(()));
+        assert_eq!(text, "aé", "a character cut between two pieces");
+        let refused = Charset::UTF_8.decoder().decode(b"ok\xFF", &mut text, true);
+        assert_eq!(refused, Err(Malformed { read: 3, length: 1 }));
     }
 }

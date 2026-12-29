@@ -21,36 +21,13 @@
 
 use crate::{CodecError, hex, random};
 
+mod media;
+
+use media::bare_type;
+pub use media::{is_xml, media_type, parameter, set_charset};
+
 /// The longest boundary RFC 2046 allows.
 const BOUNDARY_MAX: usize = 70;
-
-/// The media type of a header value without its parameters, lower-case:
-/// `multipart/related` of `Multipart/Related; boundary=b1`.
-#[must_use]
-pub fn media_type(value: &str) -> String {
-    bare_type(value).to_ascii_lowercase()
-}
-
-/// The media type of a header value without its parameters, as written.
-fn bare_type(value: &str) -> &str {
-    value.split_once(';').map_or(value, |(bare, _)| bare).trim()
-}
-
-/// The `name` parameter of a media type or a header value — `charset` of
-/// `text/csv; charset=utf-8`, `boundary` of a multipart type, `name` of a
-/// Content-Disposition — matched without regard to case, its quotes taken
-/// off. A value whose quote never closes is kept as it came.
-#[must_use]
-pub fn parameter<'a>(value: &'a str, name: &str) -> Option<&'a str> {
-    value.split(';').skip(1).find_map(|parameter| {
-        let (key, value) = parameter.split_once('=')?;
-        if !key.trim().eq_ignore_ascii_case(name) {
-            return None;
-        }
-        let value = value.trim();
-        Some(value.strip_circumfix('"', '"').unwrap_or(value))
-    })
-}
 
 /// One part of a multipart body: its headers, in order, and its bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
