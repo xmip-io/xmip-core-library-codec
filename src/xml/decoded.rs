@@ -12,6 +12,8 @@
 //! input; in any other encoding a position counts in the text decoded.
 
 use std::borrow::Cow;
+use std::io;
+use std::path::Path;
 
 use super::malformed::Malformed;
 use crate::charset::Charset;
@@ -43,6 +45,19 @@ pub fn decoded(bytes: &[u8]) -> Result<Cow<'_, str>, Malformed> {
     encoding
         .decode(body)
         .ok_or_else(|| Malformed::new("bytes that are not the encoding the document says", mark))
+}
+
+/// The XML file at `path` as text, decoded as [`decoded`] reads bytes and
+/// without a byte order mark: a schema, a stylesheet or rules someone wrote
+/// with a tool of their own, as often in UTF-16 as in UTF-8.
+///
+/// # Errors
+/// The file cannot be read, or [`decoded`] refuses its bytes.
+pub fn file(path: &Path) -> io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let text =
+        decoded(&bytes).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+    Ok(text.trim_prefix('\u{feff}').to_string())
 }
 
 /// The encoding an ASCII-compatible document's declaration names, UTF-8

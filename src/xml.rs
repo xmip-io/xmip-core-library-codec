@@ -28,6 +28,8 @@
 mod decoded;
 pub mod event;
 mod malformed;
+#[cfg(feature = "model")]
+pub mod model;
 mod namespaces;
 pub mod reader;
 mod scan;
@@ -39,7 +41,7 @@ use std::borrow::Cow;
 
 use crate::{CodecError, Result};
 
-pub use decoded::decoded;
+pub use decoded::{decoded, file};
 pub use event::{Event, Malformed, Piece, Span, Tag};
 pub use reader::Reader;
 pub use scan::{Element, Elements, attribute, content, elements, text, texts};

@@ -9,7 +9,15 @@ description = "Encoding primitives for Xmip: how a format's bytes and characters
 [lib]
 path = "src/lib.rs"
 
+[features]
+# A document parsed into the model expressions, schemas, rules and
+# stylesheets are evaluated over (`xml::model`): what path-xpath, the XML
+# contracts and transform-xslt turn on, and nothing else links.
+model = ["dep:xml_engine"]
+
 [dependencies]
+# That model and its parser, from the fork the root's Cargo.toml names.
+xml_engine = { workspace = true, optional = true }
 # The operating system's random source and nothing else: no generator in
 # this process, no clock. `random` is its one caller in the estate.
 getrandom = "0.4"
