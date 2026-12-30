@@ -25,6 +25,7 @@
 //! by the next is how two gates came to disagree about one name.
 //! Canonicalization (C14N) escapes by rules of its own and is not this.
 
+pub mod canonical;
 mod decoded;
 pub mod event;
 mod malformed;

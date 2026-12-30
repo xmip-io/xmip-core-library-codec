@@ -28,3 +28,13 @@ pub const LOCATION: &str = "Location";
 pub const RETRY_AFTER: &str = "Retry-After";
 /// What a SOAP 1.1 request asks for.
 pub const SOAP_ACTION: &str = "SOAPAction";
+
+/// The first value of the field `name` among `headers`, however the peer
+/// capitalized it.
+#[must_use]
+pub fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}

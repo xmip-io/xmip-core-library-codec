@@ -86,11 +86,14 @@ pub fn known(text: &str) -> Option<&'static str> {
 /// `multipart/related` of `Multipart/Related; boundary=b1`.
 #[must_use]
 pub fn media_type(value: &str) -> String {
-    bare_type(value).to_ascii_lowercase()
+    essence(value).to_ascii_lowercase()
 }
 
-/// The media type of a header value without its parameters, as written.
-pub(super) fn bare_type(value: &str) -> &str {
+/// A media type's essence, `type/subtype`: what a header value holds before
+/// its first parameter, without the space around it, as written; compared
+/// without regard to case by whoever reads it (RFC 9110 section 8.3.1).
+#[must_use]
+pub fn essence(value: &str) -> &str {
     value.split_once(';').map_or(value, |(bare, _)| bare).trim()
 }
 
@@ -114,10 +117,26 @@ pub fn parameter<'a>(value: &'a str, name: &str) -> Option<&'a str> {
 /// with the `+xml` suffix.
 #[must_use]
 pub fn is_xml(value: &str) -> bool {
-    let bare = bare_type(value);
-    bare.eq_ignore_ascii_case("application/xml")
-        || bare.eq_ignore_ascii_case("text/xml")
-        || bare.ends_with("+xml")
+    let essence = essence(value);
+    essence.eq_ignore_ascii_case(XML)
+        || essence.eq_ignore_ascii_case(TEXT_XML)
+        || suffixed(essence, "+xml")
+}
+
+/// Whether a media type names JSON: `application/json`, or a type with the
+/// `+json` suffix.
+#[must_use]
+pub fn is_json(value: &str) -> bool {
+    let essence = essence(value);
+    essence.eq_ignore_ascii_case(JSON) || suffixed(essence, "+json")
+}
+
+/// Whether `essence` ends in the structured syntax `suffix`, without regard
+/// to case (RFC 6838 section 4.2.8).
+fn suffixed(essence: &str, suffix: &str) -> bool {
+    let at = essence.len().checked_sub(suffix.len());
+    at.and_then(|at| essence.as_bytes().get(at..))
+        .is_some_and(|end| end.eq_ignore_ascii_case(suffix.as_bytes()))
 }
 
 /// `value`, a media type, naming `charset` in place of the one it names, the
@@ -162,7 +181,9 @@ mod tests {
             assert_eq!(with_charset(value, "UTF-8").as_deref(), renamed);
         }
         assert!(is_xml("TEXT/XML") && is_xml("application/soap+xml; charset=utf-8"));
-        assert!(!is_xml("text/csv"));
+        assert!(!is_xml("text/csv") && is_xml("image/SVG+XML"));
+        assert!(is_json("Application/JSON; charset=utf-8") && is_json("application/LD+JSON"));
+        assert!(!is_json(XML) && !is_json(""));
     }
 
     #[test]

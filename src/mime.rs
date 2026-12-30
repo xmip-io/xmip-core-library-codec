@@ -23,7 +23,6 @@ use crate::{CodecError, hex, random};
 
 mod media;
 
-use media::bare_type;
 pub use media::*;
 
 /// The longest boundary RFC 2046 allows.
@@ -58,10 +57,7 @@ impl Part {
     /// One header's value, however its name was capitalized.
     #[must_use]
     pub fn header_value(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        crate::header::find(&self.headers, name)
     }
 
     /// The part's `Content-Type`.
@@ -219,7 +215,7 @@ pub fn opening_boundary(bytes: &[u8]) -> Option<&str> {
 /// Where the media type is another, or its boundary is missing or is not
 /// one RFC 2046 allows: 1 to 70 of its characters, the last not a space.
 pub fn boundary_of<'a>(content_type: &'a str, multipart: &str) -> Result<&'a str, CodecError> {
-    if !bare_type(content_type).eq_ignore_ascii_case(multipart) {
+    if !essence(content_type).eq_ignore_ascii_case(multipart) {
         return Err(CodecError::new(format!(
             "a {multipart} body was due, and the type is {content_type:?}"
         )));
