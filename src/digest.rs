@@ -17,7 +17,7 @@
 //! construction ([`hmac_by`]), which `NTLMv2`'s HMAC-MD5 takes too.
 //!
 //! SHA-512, its HMAC and PBKDF2 are here for SCRAM-SHA-512, which Kafka
-//! brokers offer beside SCRAM-SHA-256 (`xmip-core-authenticate-scram`),
+//! brokers offer beside SCRAM-SHA-256 (`xmip-core-identity-scram`),
 //! from the same backend (2026-12-03). [`Sha`] picks one of the three where
 //! a protocol names the hash at run time, as a SCRAM mechanism's name and a
 //! secret store's verifier do (2026-12-04).
