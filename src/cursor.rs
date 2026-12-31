@@ -130,7 +130,7 @@ impl<'a> Cursor<'a> {
     ///
     /// # Errors
     /// Fewer than `N` bytes remain.
-    fn take_array<const N: usize>(&mut self) -> Result<[u8; N]> {
+    pub fn take_array<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (array, _) = self
             .remaining()
             .split_first_chunk::<N>()
