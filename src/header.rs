@@ -1,5 +1,5 @@
 //! The header fields more than one module names, as MIME (RFC 2045) and HTTP
-//! (RFC 9110) spell them: each written out here and nowhere else (open
+//! (RFC 9110) spell them: each written out here and nowhere else (closed
 //! problem 739; `test/PropertyName.Test.ps1`).
 //!
 //! A field's name is the same in any case, and what reads one compares it so.

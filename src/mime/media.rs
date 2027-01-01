@@ -2,7 +2,7 @@
 //! itself, its parameters, and the charset one names.
 
 // The types more than one module names, each written out here and nowhere
-// else (open problem 739): test/PropertyName.Test.ps1 refuses a second one.
+// else (closed problem 739): test/PropertyName.Test.ps1 refuses a second one.
 // A type one module alone knows is that module's own.
 
 macro_rules! named {
